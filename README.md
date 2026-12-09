@@ -16,7 +16,7 @@ Windows 작업표시줄의 시계 옆에 남은 LLM 사용 한도를 표시합�
 
 ## 설치 및 실행
 
-`LlmUsageMinibar-v0.2.3-windows-setup.exe`를 실행하면 현재 Windows 사용자에게 설치되고 시작 메뉴에 **LLM Usage Minibar**가 추가됩니다. 업그레이드할 때는 트레이에서 기존 앱을 먼저 종료합니다. 제거는 **설정 → 앱 → 설치된 앱**에서 할 수 있습니다. 제거 후에도 계정 설정과 사용량 기록은 사용자 데이터 폴더에 보관됩니다. 포터블 ZIP은 압축을 푼 뒤 EXE를 바로 실행하면 됩니다.
+`LlmUsageMinibar-v0.2.4-windows-setup.exe`를 실행하면 현재 Windows 사용자에게 설치되고 시작 메뉴에 **LLM Usage Minibar**가 추가됩니다. 업그레이드할 때는 트레이에서 기존 앱을 먼저 종료합니다. 제거는 **설정 → 앱 → 설치된 앱**에서 할 수 있습니다. 제거 후에도 계정 설정과 사용량 기록은 사용자 데이터 폴더에 보관됩니다. 포터블 ZIP은 압축을 푼 뒤 EXE를 바로 실행하면 됩니다.
 
 ## 소스에서 빌드
 
@@ -36,8 +36,8 @@ Windows 10/11의 64비트 Windows PowerShell과 .NET Framework 4.x 컴파일러�
 | 공급자 | 설정 | 갱신 |
 | --- | --- | --- |
 | OpenAI | Windows에 등록된 Codex 데스크톱 앱이나 PATH에 있는 Codex CLI를 자동 탐색합니다. **Add account → OpenAI**를 선택한 뒤 **Sign in** 또는 **Device code**로 로그인합니다. 필요하면 계정을 추가해 반복합니다. | 3분마다 Codex app-server에서 조회 |
-| Claude | 계정을 추가하고 **Copy setup command**를 눌러 아래 상태줄 설정을 적용합니다. 기존 Claude Code 로그인은 공식 CLI가 관리합니다. 계정별 Claude Code 프로필마다 위젯의 별도 계정을 연결할 수 있습니다. | Claude Code 상태줄에서 새 한도 값을 보낼 때 |
-| Gemini | 이미 로그인한 공식 Antigravity CLI `agy.exe` 1.5.22 이상을 PATH에 넣고 **Gemini** 계정을 하나 추가합니다. | 3분마다 `agy usage --json`에서 활성 Antigravity 계정 조회 |
+| Claude | **Sign in**으로 Windows용 Claude Code의 공식 로그인을 엽니다. 로그인 후 **Copy setup command**를 눌러 아래 상태줄 설정을 적용합니다. 이미 로그인한 계정은 바로 상태줄을 연결할 수 있습니다. | Claude Code 상태줄에서 새 한도 값을 보낼 때 |
+| Gemini | Antigravity CLI 1.5.22 이상이 필요합니다. **Sign in**으로 Antigravity를 열어 Google 계정으로 로그인한 뒤 **Refresh**를 누릅니다. | 3분마다 `agy usage --json`에서 활성 Antigravity 계정 조회 |
 | Grok | **Dashboard**에서 공식 사용량을 확인하고 **Enter usage**로 남은 비율과 선택적 리셋 시각을 입력합니다. | 수동, 마지막 입력 시각 표시 |
 
 Gemini 항목은 Antigravity 모델 풀을 표시합니다. Grok은 이 버전에서 자동 조회를 지원하지 않습니다.
@@ -52,7 +52,7 @@ Gemini 항목은 Antigravity 모델 풀을 표시합니다. Grok은 이 버전�
 
 OpenAI 계정의 **Device code**를 누르면 앱에 코드가 표시됩니다. **Open ChatGPT device page**에서 원하는 계정으로 로그인하고 코드를 입력합니다. 개인 계정의 보안 설정 또는 워크스페이스 관리자가 기기 코드 로그인을 허용해야 합니다. 앱은 코드를 화면에만 표시합니다. [OpenAI 기기 코드 안내](https://learn.chatgpt.com/docs/auth#login-on-headless-devices)
 
-Claude는 공식 Claude Code 로그인 세션을 사용합니다. Gemini는 Windows에서 Antigravity의 공식 브라우저 로그인을 사용하고, 공식 원격 SSH 환경에서는 브라우저에서 받은 인증 코드를 CLI에 입력할 수 있습니다. Grok CLI에도 기기 코드가 있지만 그 CLI는 자격 증명을 파일에 저장하므로, 이 위젯의 Grok 계정은 대시보드와 수동 입력을 사용합니다. [Claude 인증](https://code.claude.com/docs/en/authentication) · [Antigravity 인증](https://antigravity.google/docs/install/) · [Grok CLI 인증 및 저장 방식](https://github.com/xai-org/grok-build/blob/main/crates/codegen/xai-grok-pager/docs/user-guide/02-authentication.md)
+Claude와 Gemini의 **Sign in**은 공식 CLI를 엽니다. 위젯은 CLI의 자격 증명을 읽거나 복사하지 않습니다. Windows용 Claude Code는 로그인 정보를 사용자 프로필의 자격 증명 파일에 저장하며, Windows용 Antigravity는 Windows 자격 증명 관리자를 사용합니다. Grok은 대시보드와 수동 입력을 사용합니다. [Claude 인증](https://code.claude.com/docs/en/authentication) · [Antigravity 인증](https://antigravity.google/docs/install/)
 
 ### Claude 상태줄 연결
 

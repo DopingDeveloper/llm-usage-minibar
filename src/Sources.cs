@@ -92,20 +92,49 @@ namespace Minibar
             }
             else
             {
-                executable = CodexDiscovery.SearchFolders(searchPath)
-                    .Select(folder => Path.Combine(folder, program + ".exe")).FirstOrDefault(File.Exists);
+                executable = FindProviderCli(program, searchPath);
                 if (executable == null)
                     throw new InvalidOperationException(program + ".exe was not found on PATH.");
             }
+            return CreateCommand(executable, args, home, false);
+        }
+
+        private static ProcessStartInfo CreateCommand(string executable, string args, string home, bool interactive)
+        {
             var info = new ProcessStartInfo(executable, args) {
-                UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = home ?? Data.Root,
-                RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true
+                UseShellExecute = false, CreateNoWindow = !interactive, WorkingDirectory = home ?? Data.Root,
+                RedirectStandardInput = !interactive, RedirectStandardOutput = !interactive, RedirectStandardError = !interactive
             };
             foreach (string key in new[] { "OPENAI_API_KEY", "OPENAI_BASE_URL", "OPENAI_ORGANIZATION",
                 "OPENAI_ORG_ID", "OPENAI_PROJECT_ID", "CODEX_API_KEY", "CODEX_AUTH_TOKEN",
                 "GEMINI_API_KEY", "GOOGLE_API_KEY" }) info.EnvironmentVariables.Remove(key);
             if (home != null) info.EnvironmentVariables["CODEX_HOME"] = home;
             return info;
+        }
+
+        private static string FindProviderCli(string program, string searchPath)
+        {
+            var paths = CodexDiscovery.SearchFolders(searchPath)
+                .Concat(CodexDiscovery.SearchFolders(Environment.GetEnvironmentVariable("Path", EnvironmentVariableTarget.User)))
+                .Concat(CodexDiscovery.SearchFolders(Environment.GetEnvironmentVariable("Path", EnvironmentVariableTarget.Machine)));
+            if (program == "claude")
+                paths = paths.Concat(new[] { Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".local", "bin") });
+            if (program == "agy")
+                paths = paths.Concat(new[] { Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Google", "antigravity-cli") });
+            return paths.Distinct(StringComparer.OrdinalIgnoreCase)
+                .Select(folder => Path.Combine(folder, program + ".exe")).FirstOrDefault(File.Exists);
+        }
+
+        public static bool OpenProviderLogin(string provider)
+        {
+            bool claude = provider == "Claude";
+            string program = claude ? "claude" : "agy";
+            string executable = FindProviderCli(program, Environment.GetEnvironmentVariable("PATH"));
+            if (executable == null) return false;
+            var command = CreateCommand(executable, claude ? "auth login" : "", null, true);
+            Directory.CreateDirectory(command.WorkingDirectory);
+            using (var process = Process.Start(command))
+                return process != null;
         }
 
         private static string ReadBounded(StreamReader reader)
@@ -164,7 +193,7 @@ namespace Minibar
         private static void InitializeCodex(Process process, CancellationToken cancellation)
         {
             process.StandardInput.AutoFlush = true;
-            process.StandardInput.WriteLine("{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"llm_usage_minibar\",\"version\":\"0.2.3\"}}}");
+            process.StandardInput.WriteLine("{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"llm_usage_minibar\",\"version\":\"0.2.4\"}}}");
             Response(process, 1, cancellation);
             process.StandardInput.WriteLine("{\"method\":\"initialized\"}");
         }

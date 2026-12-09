@@ -5,7 +5,7 @@ SetCompressor /SOLID lzma
 !include "MUI2.nsh"
 
 !ifndef APP_VERSION
-  !define APP_VERSION "0.2.3"
+  !define APP_VERSION "0.2.4"
 !endif
 !ifndef APP_NAME
   !define APP_NAME "LLM Usage Minibar"

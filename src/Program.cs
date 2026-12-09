@@ -303,7 +303,7 @@ namespace Minibar
                     reading.Observed.ToLocalTime().ToString("MM/dd HH:mm"), ForeColor = Muted, AutoSize = true });
             }
             if (errors.TryGetValue(account.Id, out error) || reading == null)
-                card.Controls.Add(new Label { Text = error ?? "Waiting for usage data", ForeColor = Muted,
+                card.Controls.Add(new Label { Text = error ?? SetupHint(account.Provider), ForeColor = Muted,
                     AutoSize = true, MaximumSize = new Size(385, 0), UseMnemonic = false });
             string credits = CreditText(account, reading);
             card.Controls.Add(new Label { Text = "Extra credits  ·  " + credits, ForeColor = accent,
@@ -316,6 +316,8 @@ namespace Minibar
                 actions.Controls.Add(Button("Device code", async () => await LoginWithDevice(account)));
             }
             else actions.Controls.Add(Button("Credits", () => EditCredits(account)));
+            if (account.Provider == "Claude" || account.Provider == "Gemini")
+                actions.Controls.Add(Button("Sign in", () => OpenProviderLogin(account.Provider)));
             if (account.Provider == "Claude") actions.Controls.Add(Button("Copy setup command", () => CopyClaude(account)));
             if (account.Provider == "Grok")
             {
@@ -335,6 +337,33 @@ namespace Minibar
         private static string Remaining(Quota quota)
         {
             return quota.Remaining.HasValue ? quota.Remaining.Value.ToString("0.#") + "%" : quota.Amount ?? "—";
+        }
+
+        private static string SetupHint(string provider)
+        {
+            switch (provider)
+            {
+                case "Claude": return "Sign in to Claude Code, then use Copy setup command to connect its status line.";
+                case "Gemini": return "Sign in to Antigravity, then click Refresh.";
+                default: return "Waiting for usage data";
+            }
+        }
+
+        private void OpenProviderLogin(string provider)
+        {
+            bool claude = provider == "Claude";
+            string service = claude ? "Claude Code" : "Antigravity CLI";
+            try
+            {
+                if (Sources.OpenProviderLogin(provider)) return;
+                if (MessageBox.Show(details, service + " was not found on this PC. Open its official setup guide?",
+                    service, MessageBoxButtons.YesNo, MessageBoxIcon.Information) == DialogResult.Yes)
+                    Process.Start(claude ? "https://code.claude.com/docs/en/setup" : "https://antigravity.google/docs/install/");
+            }
+            catch (Exception)
+            {
+                MessageBox.Show(details, "Could not open " + service + " sign-in.", service);
+            }
         }
 
         private static string CreditText(Account account, Reading reading)
@@ -408,8 +437,8 @@ namespace Minibar
                     switch ((string)providers.SelectedItem)
                     {
                         case "OpenAI": hint.Text = "Use any display name, such as Personal or Work. Sign in on the new account card after adding it."; break;
-                        case "Claude": hint.Text = "Use any display name. After adding it, use Copy setup command to link your Claude Code session."; break;
-                        case "Gemini": hint.Text = "Use any display name. Usage comes from your active Antigravity CLI sign-in."; break;
+                        case "Claude": hint.Text = "Use any display name. Sign in and link your Claude Code status line from the new card."; break;
+                        case "Gemini": hint.Text = "Use any display name. Sign in to Antigravity from the new card, then refresh."; break;
                         default: hint.Text = "Use any display name. After adding it, enter the usage shown on your Grok dashboard."; break;
                     }
                 };
