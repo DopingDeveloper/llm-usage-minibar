@@ -80,6 +80,15 @@ namespace Minibar
             var menu = new ContextMenuStrip();
             menu.Items.Add("Open usage", null, (s, e) => ToggleDetails());
             menu.Items.Add("Refresh", null, async (s, e) => await Refresh());
+            menu.Items.Add("Locate Codex…", null, async (s, e) => await LocateCodex());
+            menu.Items.Add("Use automatic Codex detection", null, async (s, e) =>
+            {
+                if (busy) return;
+                try { File.Delete(Data.CodexExecutablePath); }
+                catch (IOException) { MessageBox.Show("Could not clear the saved Codex location."); return; }
+                catch (UnauthorizedAccessException) { MessageBox.Show("Could not clear the saved Codex location."); return; }
+                await Refresh();
+            });
             var dock = new ToolStripMenuItem("Clock-side minibar") { Checked = true, CheckOnClick = true };
             dock.CheckedChanged += (s, e) => { docking = dock.Checked; PlaceStrip(); };
             menu.Items.Add(dock);
@@ -365,17 +374,34 @@ namespace Minibar
         private void AddAccount()
         {
             if (busy) return;
-            using (var dialog = new Form { Text = "Add account", Size = new Size(325, 177), StartPosition = FormStartPosition.CenterParent,
+            using (var dialog = new Form { Text = "Add account", ClientSize = new Size(367, 208), StartPosition = FormStartPosition.CenterParent,
                 FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false })
             {
-                var providers = new ComboBox { Left = 14, Top = 13, Width = 275, DropDownStyle = ComboBoxStyle.DropDownList };
+                var providerLabel = new Label { Text = "Service", Left = 15, Top = 12, AutoSize = true };
+                var providers = new ComboBox { Left = 14, Top = 32, Width = 337, DropDownStyle = ComboBoxStyle.DropDownList,
+                    AccessibleName = "Service" };
                 providers.Items.AddRange(Data.Providers);
                 providers.SelectedIndex = 0;
-                var name = new TextBox { Left = 14, Top = 47, Width = 275, MaxLength = 36 };
-                name.AccessibleName = "Account label";
-                var ok = new Button { Text = "Add", Left = 214, Top = 81, DialogResult = DialogResult.OK };
-                dialog.Controls.AddRange(new Control[] { providers, name, ok });
+                var nameLabel = new Label { Text = "Nickname (optional)", Left = 15, Top = 67, AutoSize = true };
+                var name = new TextBox { Left = 14, Top = 88, Width = 337, MaxLength = 36, AccessibleName = "Nickname (optional)" };
+                var hint = new Label { Left = 15, Top = 117, Width = 334, Height = 48 };
+                Action updateHint = () =>
+                {
+                    switch ((string)providers.SelectedItem)
+                    {
+                        case "OpenAI": hint.Text = "Use any display name, such as Personal or Work. Sign in on the new account card after adding it."; break;
+                        case "Claude": hint.Text = "Use any display name. After adding it, use Copy setup command to link your Claude Code session."; break;
+                        case "Gemini": hint.Text = "Use any display name. Usage comes from your active Antigravity CLI sign-in."; break;
+                        default: hint.Text = "Use any display name. After adding it, enter the usage shown on your Grok dashboard."; break;
+                    }
+                };
+                providers.SelectedIndexChanged += (s, e) => updateHint();
+                updateHint();
+                var ok = new Button { Text = "Add", Left = 275, Top = 171, Width = 76, DialogResult = DialogResult.OK };
+                var cancel = new Button { Text = "Cancel", Left = 193, Top = 171, Width = 76, DialogResult = DialogResult.Cancel };
+                dialog.Controls.AddRange(new Control[] { providerLabel, providers, nameLabel, name, hint, cancel, ok });
                 dialog.AcceptButton = ok;
+                dialog.CancelButton = cancel;
                 if (dialog.ShowDialog(details) != DialogResult.OK) return;
                 string provider = (string)providers.SelectedItem;
                 if (provider == "Gemini" && accounts.Any(a => a.Provider == provider))
@@ -387,6 +413,26 @@ namespace Minibar
         }
 
         private void Save() { Data.Save(Data.ConfigPath, accounts); }
+
+        private async Task LocateCodex()
+        {
+            if (busy) return;
+            if (!details.Visible) ToggleDetails();
+            using (var picker = new OpenFileDialog { Title = "Choose the official codex.exe",
+                Filter = "Codex executable (codex.exe)|codex.exe", FileName = "codex.exe", RestoreDirectory = true })
+            {
+                if (picker.ShowDialog(details) != DialogResult.OK) return;
+                if (!CodexDiscovery.IsCodexExecutable(picker.FileName) || !File.Exists(picker.FileName))
+                {
+                    MessageBox.Show(details, "Select the official codex.exe on this PC.");
+                    return;
+                }
+                try { Data.Save(Data.CodexExecutablePath, picker.FileName); }
+                catch (IOException) { MessageBox.Show(details, "Could not save the Codex location."); return; }
+                catch (UnauthorizedAccessException) { MessageBox.Show(details, "Could not save the Codex location."); return; }
+            }
+            await Refresh();
+        }
 
         private async Task Login(Account account)
         {

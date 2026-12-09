@@ -81,18 +81,22 @@ namespace Minibar
 
         internal static ProcessStartInfo Command(string program, string args, string home)
         {
-            string executable = null;
-            foreach (string item in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(';'))
+            string searchPath = Environment.GetEnvironmentVariable("PATH");
+            string executable;
+            if (program == "codex")
             {
-                string folder = item.Trim().Trim('"');
-                if (folder.Length < 3 || folder[1] != ':' || (folder[2] != '\\' && folder[2] != '/')) continue;
-                string candidate;
-                try { candidate = Path.Combine(folder, program + ".exe"); }
-                catch (ArgumentException) { continue; }
-                if (File.Exists(candidate)) { executable = candidate; break; }
+                executable = CodexDiscovery.Find(Data.Read<string>(Data.CodexExecutablePath), searchPath,
+                    CodexDiscovery.RegisteredPackageFolders(), File.Exists);
+                if (executable == null)
+                    throw new InvalidOperationException("Codex was not found. Install the Codex desktop app or right-click the tray icon and choose Locate Codex.");
             }
-            if (executable == null)
-                throw new InvalidOperationException(program + ".exe was not found on PATH.");
+            else
+            {
+                executable = CodexDiscovery.SearchFolders(searchPath)
+                    .Select(folder => Path.Combine(folder, program + ".exe")).FirstOrDefault(File.Exists);
+                if (executable == null)
+                    throw new InvalidOperationException(program + ".exe was not found on PATH.");
+            }
             var info = new ProcessStartInfo(executable, args) {
                 UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = home ?? Data.Root,
                 RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true
@@ -160,7 +164,7 @@ namespace Minibar
         private static void InitializeCodex(Process process, CancellationToken cancellation)
         {
             process.StandardInput.AutoFlush = true;
-            process.StandardInput.WriteLine("{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"llm_usage_minibar\",\"version\":\"0.2.0\"}}}");
+            process.StandardInput.WriteLine("{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"llm_usage_minibar\",\"version\":\"0.2.1\"}}}");
             Response(process, 1, cancellation);
             process.StandardInput.WriteLine("{\"method\":\"initialized\"}");
         }

@@ -1,15 +1,16 @@
 param(
     [switch]$Test,
     [switch]$Installer,
-    [string]$NsisCompiler
+    [string]$NsisCompiler,
+    [string]$OutputDirectory = (Join-Path $PSScriptRoot 'dist')
 )
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 $framework = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319'
 $compiler = Join-Path $framework 'csc.exe'
 if (-not (Test-Path -LiteralPath $compiler)) { throw 'The Windows .NET Framework 4.x compiler is required.' }
-$dist = Join-Path $root 'dist'
-[void](New-Item -ItemType Directory -Path $dist -Force)
+[void](New-Item -ItemType Directory -Path $OutputDirectory -Force)
+$dist = (Resolve-Path -LiteralPath $OutputDirectory).Path
 $exe = Join-Path $dist 'LlmUsageMinibar.exe'
 $sources = @(Get-ChildItem -LiteralPath (Join-Path $root 'src') -Filter '*.cs' | ForEach-Object FullName)
 & $compiler /nologo /target:winexe /optimize+ /codepage:65001 "/win32manifest:$root\app.manifest" "/out:$exe" /reference:System.Drawing.dll /reference:System.Windows.Forms.dll /reference:System.Web.Extensions.dll $sources
@@ -31,7 +32,7 @@ if ($Installer) {
     $NsisCompiler = (Resolve-Path -LiteralPath $NsisCompiler).Path
     Push-Location -LiteralPath $root
     try {
-        & $NsisCompiler /V3 /WX 'installer.nsi'
+        & $NsisCompiler /V3 /WX "/DAPP_EXE_PATH=$exe" "/DOUTPUT_DIRECTORY=$dist" 'installer.nsi'
         if ($LASTEXITCODE -ne 0) { throw 'Installer compilation failed.' }
     } finally { Pop-Location }
 }

@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 
@@ -12,14 +13,50 @@ namespace Minibar
             if (!condition) throw new Exception(name);
         }
 
-        private static int Main()
+        private static int Main(string[] args)
         {
-            try { Check(); return 0; }
+            try
+            {
+                Check();
+                if (args.SequenceEqual(new[] { "--verify-installed-codex" })) VerifyInstalledCodex();
+                return 0;
+            }
             catch (Exception error) { Console.Error.WriteLine(error.GetType().Name + ": " + error.Message); return 1; }
+        }
+
+        private static void VerifyInstalledCodex()
+        {
+            string exe = CodexDiscovery.Find(null, "", CodexDiscovery.RegisteredPackageFolders(), File.Exists);
+            Assert(exe != null, "Codex desktop must be discoverable with PATH empty");
+            using (var process = Process.Start(new ProcessStartInfo(exe, "--version") {
+                UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true
+            }))
+            {
+                if (!process.WaitForExit(10000)) { process.Kill(); throw new TimeoutException("Codex --version timed out"); }
+                string version = process.StandardOutput.ReadToEnd().Trim();
+                Assert(process.ExitCode == 0 && version.IndexOf("codex", StringComparison.OrdinalIgnoreCase) >= 0,
+                    "The bundled Codex CLI must run outside the desktop app");
+                Console.WriteLine("Detected and launched the registered desktop CLI with PATH lookup disabled: " + version);
+            }
         }
 
         private static void Check()
         {
+            string desktopRoot = @"C:\Program Files\WindowsApps\OpenAI.Codex_test";
+            string packaged = Path.Combine(desktopRoot, "app", "resources", "codex.exe");
+            string explicitPath = @"D:\Tools\codex.exe";
+            string pathCli = @"C:\CLI\codex.exe";
+            string npmCli = @"C:\npm\node_modules\@openai\codex\node_modules\@openai\codex-win32-x64\vendor\x86_64-pc-windows-msvc\bin\codex.exe";
+            Assert(CodexDiscovery.Find(null, "", new[] { desktopRoot }, p => p == packaged) == packaged,
+                "The registered desktop package does not require PATH");
+            Assert(CodexDiscovery.Find(explicitPath, @"C:\CLI", new[] { desktopRoot }, p => true) == explicitPath,
+                "An explicitly selected executable takes precedence");
+            Assert(CodexDiscovery.Find(null, @"relative;C:\CLI", new string[0], p => p == pathCli) == pathCli,
+                "Native CLI on PATH remains supported");
+            Assert(CodexDiscovery.Find(null, @"C:\npm", new string[0], p => p == npmCli) == npmCli,
+                "Global npm installs can resolve the native CLI without running a shell shim");
+            Assert(!CodexDiscovery.IsCodexExecutable(@"tools\codex.exe") && !CodexDiscovery.IsCodexExecutable(@"C:\Tools\other.exe"),
+                "Only an absolute path to codex.exe is accepted");
             Reading codex = Sources.ParseCodex(Parse(@"{
                 ""rateLimits"":{""primary"":{""usedPercent"":28,""windowDurationMins"":300,""resetsAt"":1800000000}},
                 ""rateLimitsByLimitId"":{""codex"":{""primary"":{""usedPercent"":28}},""other"":{

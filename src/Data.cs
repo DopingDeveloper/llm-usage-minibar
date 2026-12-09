@@ -57,6 +57,7 @@ namespace Minibar
         public static readonly string Root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LlmUsageMinibar");
         public static readonly string[] Providers = { "OpenAI", "Claude", "Gemini", "Grok" };
         public static string ConfigPath { get { return Path.Combine(Root, "accounts.json"); } }
+        public static string CodexExecutablePath { get { return Path.Combine(Root, "codex-executable.json"); } }
         public static string Snapshot(string id) { return Path.Combine(Root, "readings", id + ".json"); }
         public static string CodexHome(string id) { return Path.Combine(Root, "codex", id); }
         public static JavaScriptSerializer Json() { return new JavaScriptSerializer { MaxJsonLength = 1048576, RecursionLimit = 32 }; }

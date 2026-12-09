@@ -16,7 +16,7 @@ Windows 작업표시줄의 시계 옆에서 계정별 남은 LLM 사용 한도�
 
 ## 설치 및 실행
 
-`LlmUsageMinibar-v0.2.0-windows-setup.exe`를 실행하면 현재 Windows 사용자에게 설치되고 시작 메뉴에 **LLM Usage Minibar**가 추가됩니다. 제거는 **설정 → 앱 → 설치된 앱**에서 할 수 있습니다. 제거 후에도 계정 설정과 사용량 기록은 사용자 데이터 폴더에 보관됩니다. 포터블 ZIP은 압축을 푼 뒤 EXE를 바로 실행하면 됩니다.
+`LlmUsageMinibar-v0.2.1-windows-setup.exe`를 실행하면 현재 Windows 사용자에게 설치되고 시작 메뉴에 **LLM Usage Minibar**가 추가됩니다. 업그레이드할 때는 트레이에서 기존 앱을 먼저 종료합니다. 제거는 **설정 → 앱 → 설치된 앱**에서 할 수 있습니다. 제거 후에도 계정 설정과 사용량 기록은 사용자 데이터 폴더에 보관됩니다. 포터블 ZIP은 압축을 푼 뒤 EXE를 바로 실행하면 됩니다.
 
 ## 소스에서 빌드
 
@@ -35,12 +35,14 @@ Windows 10/11의 64비트 Windows PowerShell과 .NET Framework 4.x 컴파일러�
 
 | 공급자 | 설정 | 갱신 |
 | --- | --- | --- |
-| OpenAI | 공식 `codex.exe`를 PATH에 넣고 **Add account → OpenAI**를 선택한 뒤 **Sign in** 또는 **Device code**로 로그인합니다. 필요하면 계정을 추가해 반복합니다. | 3분마다 Codex app-server에서 조회 |
+| OpenAI | Windows에 등록된 Codex 데스크톱 앱이나 PATH에 있는 Codex CLI를 자동 탐색합니다. **Add account → OpenAI**를 선택한 뒤 **Sign in** 또는 **Device code**로 로그인합니다. 필요하면 계정을 추가해 반복합니다. | 3분마다 Codex app-server에서 조회 |
 | Claude | 계정을 추가하고 **Copy setup command**를 눌러 아래 상태줄 설정을 적용합니다. 기존 Claude Code 로그인은 공식 CLI가 관리합니다. 계정별 Claude Code 프로필마다 위젯의 별도 계정을 연결할 수 있습니다. | Claude Code 상태줄에서 새 한도 값을 보낼 때 |
 | Gemini | 이미 로그인한 공식 Antigravity CLI `agy.exe` 1.5.22 이상을 PATH에 넣고 **Gemini** 계정을 하나 추가합니다. | 3분마다 `agy usage --json`에서 활성 Antigravity 계정 조회 |
 | Grok | **Dashboard**에서 공식 사용량을 확인하고 **Enter usage**로 남은 비율과 선택적 리셋 시각을 입력합니다. | 수동, 마지막 입력 시각 표시 |
 
 Gemini 항목은 Antigravity 모델 풀을 표시합니다. Grok은 이 버전에서 자동 조회를 지원하지 않습니다.
+
+**Nickname (optional)**에는 `개인`, `업무`처럼 위젯에 표시할 별명을 적습니다. 비워 두면 기본 이름을 부여합니다. Codex를 찾을 수 없는 환경에서는 트레이 아이콘을 우클릭하고 **Locate Codex…**에서 공식 `codex.exe`를 선택합니다. 자동 탐색으로 돌아가려면 **Use automatic Codex detection**을 선택합니다.
 
 ## 추가 크레딧
 

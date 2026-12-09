@@ -5,13 +5,19 @@ SetCompressor /SOLID lzma
 !include "MUI2.nsh"
 
 !ifndef APP_VERSION
-  !define APP_VERSION "0.2.0"
+  !define APP_VERSION "0.2.1"
 !endif
 !ifndef APP_NAME
   !define APP_NAME "LLM Usage Minibar"
 !endif
+!ifndef OUTPUT_DIRECTORY
+  !define OUTPUT_DIRECTORY "dist"
+!endif
 !ifndef OUTPUT_FILE
-  !define OUTPUT_FILE "dist\LlmUsageMinibar-v${APP_VERSION}-windows-setup.exe"
+  !define OUTPUT_FILE "${OUTPUT_DIRECTORY}\LlmUsageMinibar-v${APP_VERSION}-windows-setup.exe"
+!endif
+!ifndef APP_EXE_PATH
+  !define APP_EXE_PATH "dist\LlmUsageMinibar.exe"
 !endif
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_NAME}"
 
@@ -37,7 +43,7 @@ Section "Install"
   SetShellVarContext current
   SetOutPath "$INSTDIR"
   ClearErrors
-  File "dist\LlmUsageMinibar.exe"
+  File "${APP_EXE_PATH}"
   IfErrors 0 +3
     MessageBox MB_OK|MB_ICONSTOP "Close LLM Usage Minibar before running Setup again." /SD IDOK
     Abort
