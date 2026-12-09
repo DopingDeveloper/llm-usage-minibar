@@ -1,0 +1,55 @@
+# LLM Usage Minibar
+
+Windows 작업표시줄의 시계 옆에서 계정별 남은 LLM 사용 한도를 보여 주는 작은 앱입니다. 막대를 클릭하면 각 계정의 한도, 리셋 시각, 마지막 갱신 시각이 열립니다. 공급자마다 고정한 계정에서 현재 남은 비율이 가장 낮은 한도를 막대에 표시합니다. `*`는 최근 갱신에 실패했거나 측정값이 10분 이상 지났다는 표시입니다.
+
+## 빌드 및 실행
+
+Windows 10/11의 64비트 Windows PowerShell과 .NET Framework 4.x 컴파일러를 사용합니다. 외부 패키지 설치와 관리자 권한이 필요 없습니다.
+
+```powershell
+.\build.ps1 -Test
+.\dist\LlmUsageMinibar.exe
+```
+
+시계 옆 막대는 가로로 배치된 기본 작업표시줄에 표시합니다. 막대가 다른 작업표시줄 항목을 가리거나 Windows 구성이 맞지 않으면 시계 옆 트레이 아이콘의 **Clock-side minibar**를 끄고 트레이에서 상세 창을 열 수 있습니다. 자동 숨김, 배율과 Explorer 버전에 따라 막대 위치가 달라질 수 있습니다.
+
+## 계정 연결
+
+| 공급자 | 설정 | 갱신 |
+| --- | --- | --- |
+| OpenAI | 공식 `codex.exe`를 PATH에 넣고 **Add account → OpenAI → Sign in**으로 브라우저에서 로그인합니다. 필요하면 계정을 추가해 반복합니다. | 3분마다 Codex app-server에서 조회 |
+| Claude | 계정을 추가하고 **Copy setup command**를 눌러 아래 상태줄 설정을 적용합니다. 기존 Claude Code 로그인은 공식 CLI가 관리합니다. 계정별 Claude Code 프로필마다 위젯의 별도 계정을 연결할 수 있습니다. | Claude Code 상태줄에서 새 한도 값을 보낼 때 |
+| Gemini | 이미 로그인한 공식 Antigravity CLI `agy.exe` 1.5.22 이상을 PATH에 넣고 **Gemini** 계정을 하나 추가합니다. | 3분마다 `agy usage --json`에서 활성 Antigravity 계정 조회 |
+| Grok | **Dashboard**에서 공식 사용량을 확인하고 **Enter usage**로 남은 비율과 선택적 리셋 시각을 입력합니다. | 수동, 마지막 입력 시각 표시 |
+
+Gemini 항목은 Antigravity 모델 풀을 표시합니다. Grok은 이 버전에서 자동 조회를 지원하지 않습니다.
+
+Claude Code 프로필의 `settings.json`에 아래 항목을 병합합니다. 실제 경로와 계정 ID는 **Copy setup command**에서 가져옵니다. JSON 문자열에는 따옴표와 역슬래시 이스케이프가 필요합니다. 경로에 공백이 있는 경우 실행 파일 경로의 따옴표를 유지합니다.
+
+```json
+{
+  "statusLine": {
+    "type": "command",
+    "command": "\"C:/Tools/LlmUsageMinibar.exe\" --claude-sample YOUR_ACCOUNT_ID"
+  }
+}
+```
+
+기존 상태줄을 쓰고 있다면 현재 스크립트에서 같은 JSON 입력을 위젯 실행 파일의 표준 입력에도 전달하도록 연결할 수 있습니다. Claude 구독과 세션 상태에 따라 일부 한도 필드가 아예 내려오지 않을 수 있습니다.
+
+## 개인정보 처리
+
+- OpenAI 로그인은 각 계정의 별도 `CODEX_HOME`과 명시적인 Codex `keyring` 모드를 사용합니다. 키링을 사용할 수 없으면 Codex가 오류를 반환합니다. 위젯은 기존 `auth.json`을 읽지 않으며 전용 폴더에서 해당 파일을 발견하면 요청을 중단합니다.
+- OpenAI 삭제는 해당 전용 프로필에서 공식 `codex logout`이 성공한 뒤 진행합니다. Claude와 Antigravity의 로그인은 해당 CLI에서 관리합니다. 위젯에서 연결을 해제하면 앱의 계정 항목과 저장한 한도 읽기값을 제거합니다.
+- 위젯 프로세스에는 공급자 HTTP 클라이언트가 없습니다. 공급자 통신과 로그인은 사용자가 PATH에 둔 공식 CLI가 담당합니다. 공식 CLI의 자체 저장 및 네트워크 설정은 해당 공급자에서 관리합니다.
+- `%LOCALAPPDATA%\LlmUsageMinibar`에 계정 별칭과 공급자, 고정 설정, Claude·Grok 한도 스냅샷을 저장합니다. Claude의 상태줄 입력에서 사용률과 리셋 시각만 채택합니다. 전체 입력, 이메일, 경로, 토큰 응답, CLI 로그는 저장하지 않습니다.
+- 앱에 원격 텔레메트리나 자동 업데이트 기능을 두지 않았습니다. 권한이 있는 사용자가 로컬 소스를 빌드할 수 있습니다.
+
+## 참고
+
+- [TrafficMonitor 작업표시줄 레이아웃](https://github.com/zhongyang219/TrafficMonitor/blob/master/README_en-us.md)
+- [Codex Minibar 팝업 및 계정 표시](https://github.com/vertopolkaLF/codex-minibar)
+- [Codex 인증과 키링](https://learn.chatgpt.com/docs/auth#credential-storage)
+- [Claude Code 상태줄](https://code.claude.com/docs/en/statusline)
+- [Antigravity CLI 사용량 조회](https://antigravity.google/docs/cli/commands/usage/)
+- [Grok Build 한도](https://docs.grok.com/build/agents-window/help/models-and-usage/usage-limits)

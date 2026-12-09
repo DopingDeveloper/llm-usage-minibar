@@ -1,0 +1,220 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Threading.Tasks;
+
+namespace Minibar
+{
+    internal static class Sources
+    {
+        private const string CodexOptions = "-c \"cli_auth_credentials_store=\\\"keyring\\\"\"";
+
+        public static Reading Poll(Account account)
+        {
+            switch (account.Provider)
+            {
+                case "OpenAI": return Codex(account);
+                case "Gemini": return ParseGemini(Run(Command("agy", "usage --json", null), 15000));
+                default: return Data.Read<Reading>(Data.Snapshot(account.Id));
+            }
+        }
+
+        public static void CodexLogin(Account account, bool signOut)
+        {
+            var command = CodexCommand(account, signOut ? "logout" : "login");
+            string result = Run(command, signOut ? 15000 : 180000);
+            if (result == null) throw new InvalidOperationException();
+        }
+
+        private static ProcessStartInfo CodexCommand(Account account, string args)
+        {
+            string folder = Data.CodexHome(account.Id);
+            Directory.CreateDirectory(folder);
+            if (File.Exists(Path.Combine(folder, "auth.json")))
+                throw new InvalidOperationException("Plaintext credential file present. Remove or migrate it with Codex before connecting.");
+            return Command("codex", CodexOptions + " " + args, folder);
+        }
+
+        internal static ProcessStartInfo Command(string program, string args, string home)
+        {
+            string executable = null;
+            foreach (string item in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(';'))
+            {
+                string folder = item.Trim().Trim('"');
+                if (folder.Length < 3 || folder[1] != ':' || (folder[2] != '\\' && folder[2] != '/')) continue;
+                string candidate;
+                try { candidate = Path.Combine(folder, program + ".exe"); }
+                catch (ArgumentException) { continue; }
+                if (File.Exists(candidate)) { executable = candidate; break; }
+            }
+            if (executable == null)
+                throw new InvalidOperationException(program + ".exe was not found on PATH.");
+            var info = new ProcessStartInfo(executable, args) {
+                UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = home ?? Data.Root,
+                RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true
+            };
+            foreach (string key in new[] { "OPENAI_API_KEY", "OPENAI_BASE_URL", "OPENAI_ORGANIZATION",
+                "OPENAI_ORG_ID", "OPENAI_PROJECT_ID", "CODEX_API_KEY", "CODEX_AUTH_TOKEN",
+                "GEMINI_API_KEY", "GOOGLE_API_KEY" }) info.EnvironmentVariables.Remove(key);
+            if (home != null) info.EnvironmentVariables["CODEX_HOME"] = home;
+            return info;
+        }
+
+        private static string ReadBounded(StreamReader reader)
+        {
+            var buffer = new char[1048577];
+            int length = reader.ReadBlock(buffer, 0, buffer.Length);
+            if (length == buffer.Length) throw new InvalidDataException();
+            return new string(buffer, 0, length);
+        }
+
+        private static Process Start(ProcessStartInfo command)
+        {
+            Directory.CreateDirectory(command.WorkingDirectory);
+            var process = new Process { StartInfo = command };
+            process.ErrorDataReceived += (sender, args) => { };
+            try { process.Start(); process.BeginErrorReadLine(); return process; }
+            catch { process.Dispose(); throw; }
+        }
+
+        private static string Run(ProcessStartInfo command, int timeout)
+        {
+            using (var process = Start(command))
+            {
+                try
+                {
+                    process.StandardInput.Close();
+                    var output = Task.Run(() => ReadBounded(process.StandardOutput));
+                    if (!process.WaitForExit(timeout) || process.ExitCode != 0 || !output.Wait(3000))
+                        throw new InvalidOperationException("The CLI could not complete the request. Check its version and sign-in.");
+                    return output.Result;
+                }
+                finally { Stop(process); }
+            }
+        }
+
+        private static void Stop(Process process)
+        {
+            try { if (!process.HasExited) process.Kill(); }
+            catch (InvalidOperationException) { }
+        }
+
+        private static Reading Codex(Account account)
+        {
+            using (var process = Start(CodexCommand(account, "app-server --listen stdio://")))
+            {
+                try
+                {
+                    process.StandardInput.AutoFlush = true;
+                    process.StandardInput.WriteLine("{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"llm_usage_minibar\",\"version\":\"0.1.0\"}}}");
+                    Response(process, 1);
+                    process.StandardInput.WriteLine("{\"method\":\"initialized\"}");
+                    process.StandardInput.WriteLine("{\"id\":2,\"method\":\"account/rateLimits/read\"}");
+                    return ParseCodex(Response(process, 2));
+                }
+                finally { Stop(process); }
+            }
+        }
+
+        private static object Response(Process process, int id)
+        {
+            var read = Task.Run(() =>
+            {
+                for (int count = 0; count < 128; count++)
+                {
+                    string line = process.StandardOutput.ReadLine();
+                    if (line == null || line.Length > 1048576) break;
+                    object answer = Data.Json().DeserializeObject(line);
+                    if (Data.Number(Data.Get(answer, "id")) != id) continue;
+                    var result = Data.Get(answer, "result");
+                    if (result != null) return result;
+                    break;
+                }
+                throw new InvalidOperationException("Codex could not read the quota. Check the account sign-in and Codex version.");
+            });
+            if (!read.Wait(10000)) throw new TimeoutException("Codex did not respond.");
+            return read.Result;
+        }
+
+        internal static Reading ParseCodex(object result)
+        {
+            var quotas = new List<Quota>();
+            object primary = Data.Get(result, "rateLimits");
+            AddCodex(quotas, primary, "");
+            var pools = Data.Get(result, "rateLimitsByLimitId") as IDictionary<string, object>;
+            if (pools != null)
+                foreach (var entry in pools.Take(20))
+                {
+                    if (entry.Key == "codex" && quotas.Count > 0) continue;
+                    string label = Data.Text(Data.Get(entry.Value, "limitName"), 45) ?? Data.Text(entry.Key, 45);
+                    AddCodex(quotas, entry.Value, label + " ");
+                }
+            return RequireWindows(quotas);
+        }
+
+        private static void AddCodex(List<Quota> quotas, object source, string prefix)
+        {
+            foreach (string key in new[] { "primary", "secondary" })
+            {
+                object window = Data.Get(source, key);
+                double? used = Data.Percent(Data.Get(window, "usedPercent"));
+                if (!used.HasValue) continue;
+                double? minutes = Data.Number(Data.Get(window, "windowDurationMins"));
+                string duration = minutes == 300 ? "5h" : minutes == 10080 ? "Week" :
+                    minutes.HasValue && minutes.Value > 0 ? minutes.Value.ToString(CultureInfo.InvariantCulture) + " min" :
+                    key == "primary" ? "Primary" : "Secondary";
+                quotas.Add(new Quota { Window = prefix + duration, Remaining = 100 - used, Resets = Data.Reset(Data.Get(window, "resetsAt")) });
+            }
+        }
+
+        internal static Reading ParseClaude(object input)
+        {
+            var quotas = new List<Quota>();
+            object limits = Data.Get(input, "rate_limits");
+            foreach (string key in new[] { "five_hour", "seven_day" })
+            {
+                object window = Data.Get(limits, key);
+                double? used = Data.Percent(Data.Get(window, "used_percentage"));
+                if (used.HasValue)
+                    quotas.Add(new Quota { Window = key == "five_hour" ? "5h" : "Week",
+                        Remaining = 100 - used, Resets = Data.Reset(Data.Get(window, "resets_at")) });
+            }
+            return quotas.Count == 0 ? null : Data.NewReading(quotas);
+        }
+
+        internal static Reading ParseGemini(string json)
+        {
+            object response = Data.Json().DeserializeObject(json);
+            if (!Equals(Data.Get(response, "status"), "SUCCESS"))
+                throw new InvalidOperationException("Antigravity usage failed. Check its CLI sign-in.");
+            object data = Data.Get(Data.Get(response, "command"), "data");
+            var quotas = new List<Quota>();
+            foreach (object group in Data.Items(Data.Get(data, "groups")).Cast<object>().Take(16))
+            {
+                string name = Data.Text(Data.Get(group, "name"), 54) ?? "Antigravity";
+                foreach (object bucket in Data.Items(Data.Get(group, "buckets")).Cast<object>().Take(12))
+                {
+                    double? fraction = Data.Number(Data.Get(bucket, "remaining_fraction"));
+                    double? count = Data.Number(Data.Get(bucket, "remaining_count"));
+                    double? percentage = fraction >= 0 && fraction <= 1 ? fraction * 100 : null;
+                    string amount = count >= 0 ? count.Value.ToString("0.##", CultureInfo.InvariantCulture) : null;
+                    if (!percentage.HasValue && amount == null) continue;
+                    string period = Data.Text(Data.Get(bucket, "window"), 24);
+                    quotas.Add(new Quota { Window = (name + " " + period).Trim(), Remaining = percentage,
+                        Amount = amount, Resets = Data.Reset(Data.Get(bucket, "reset_time")) });
+                }
+            }
+            return RequireWindows(quotas.Take(32).ToList());
+        }
+
+        private static Reading RequireWindows(List<Quota> quotas)
+        {
+            if (quotas.Count == 0)
+                throw new InvalidOperationException("The CLI returned no recognizable quota. Check its version and subscription.");
+            return Data.NewReading(quotas);
+        }
+    }
+}

@@ -1,0 +1,484 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+
+namespace Minibar
+{
+    internal static class Program
+    {
+        [STAThread]
+        private static int Main(string[] args)
+        {
+            if (args.Length == 2 && args[0] == "--claude-sample") return AcceptClaude(args[1]);
+            if (args.Length != 0) return 1;
+            using (var mutex = new Mutex(false, @"Local\LlmUsageMinibar"))
+            {
+                if (!mutex.WaitOne(0)) return 0;
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
+                try { using (var app = new MinibarContext()) Application.Run(app); }
+                catch (Exception) { MessageBox.Show("Could not start LLM Usage Minibar. Check the local settings folder.", "LLM Usage Minibar"); return 1; }
+            }
+            return 0;
+        }
+
+        private static int AcceptClaude(string id)
+        {
+            if (!Data.ValidId(id)) return 1;
+            try
+            {
+                var input = new char[1048577];
+                int count = Console.In.ReadBlock(input, 0, input.Length);
+                if (count == input.Length) return 1;
+                var reading = Sources.ParseClaude(Data.Json().DeserializeObject(new string(input, 0, count)));
+                Data.WithSnapshotLock(id, () =>
+                {
+                    var accounts = Data.Read<List<Account>>(Data.ConfigPath);
+                    if (reading != null && accounts != null && accounts.Any(a => a.Id == id && a.Provider == "Claude"))
+                        Data.Save(Data.Snapshot(id), reading);
+                });
+                return 0;
+            }
+            catch (Exception) { return 1; }
+        }
+    }
+
+    internal sealed class MinibarContext : ApplicationContext
+    {
+        private static readonly Color Background = Color.FromArgb(19, 24, 33);
+        private static readonly Color Card = Color.FromArgb(29, 37, 49);
+        private static readonly Color Muted = Color.FromArgb(164, 178, 196);
+        private static readonly Color[] Accents = {
+            Color.FromArgb(118, 231, 186), Color.FromArgb(255, 169, 123),
+            Color.FromArgb(155, 181, 255), Color.FromArgb(219, 195, 255)
+        };
+        private readonly List<Account> accounts;
+        private readonly Dictionary<string, Reading> readings = new Dictionary<string, Reading>();
+        private readonly Dictionary<string, string> errors = new Dictionary<string, string>();
+        private readonly System.Windows.Forms.Timer refresh = new System.Windows.Forms.Timer { Interval = 180000 };
+        private readonly System.Windows.Forms.Timer placement = new System.Windows.Forms.Timer { Interval = 1000 };
+        private readonly NotifyIcon tray = new NotifyIcon();
+        private readonly Strip strip = new Strip();
+        private readonly Form details = new Form();
+        private readonly FlowLayoutPanel cards = new FlowLayoutPanel();
+        private readonly Label status = new Label();
+        private bool busy;
+        private bool docking = true;
+
+        public MinibarContext()
+        {
+            accounts = Data.Read<List<Account>>(Data.ConfigPath) ?? new List<Account>();
+            accounts.RemoveAll(a => a == null || !Data.ValidId(a.Id) || !Data.Providers.Contains(a.Provider));
+            ConfigureDetails();
+            var menu = new ContextMenuStrip();
+            menu.Items.Add("Open usage", null, (s, e) => ToggleDetails());
+            menu.Items.Add("Refresh", null, async (s, e) => await Refresh());
+            var dock = new ToolStripMenuItem("Clock-side minibar") { Checked = true, CheckOnClick = true };
+            dock.CheckedChanged += (s, e) => { docking = dock.Checked; PlaceStrip(); };
+            menu.Items.Add(dock);
+            menu.Items.Add("Exit", null, (s, e) => ExitThread());
+            tray.Icon = SystemIcons.Information;
+            tray.Text = "LLM Usage Minibar";
+            tray.ContextMenuStrip = menu;
+            tray.MouseClick += (s, e) => { if (e.Button == MouseButtons.Left) ToggleDetails(); };
+            tray.Visible = true;
+            strip.Click += (s, e) => ToggleDetails();
+            refresh.Tick += async (s, e) => await Refresh();
+            placement.Tick += (s, e) =>
+            {
+                PlaceStrip();
+                if (LoadSnapshots()) Draw();
+            };
+            refresh.Start();
+            placement.Start();
+            PlaceStrip();
+            Draw();
+            Application.Idle += FirstRefresh;
+        }
+
+        private async void FirstRefresh(object sender, EventArgs args)
+        {
+            Application.Idle -= FirstRefresh;
+            await Refresh();
+        }
+
+        private void ConfigureDetails()
+        {
+            details.Text = "LLM Usage Minibar";
+            details.BackColor = Background;
+            details.ForeColor = Color.WhiteSmoke;
+            details.Font = new Font("Segoe UI", 10);
+            details.ShowInTaskbar = false;
+            details.FormBorderStyle = FormBorderStyle.FixedToolWindow;
+            details.StartPosition = FormStartPosition.Manual;
+            details.Size = new Size(465, 445);
+            details.TopMost = true;
+            details.FormClosing += (s, e) => { if (e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; details.Hide(); } };
+            details.KeyPreview = true;
+            details.KeyDown += (s, e) => { if (e.KeyCode == Keys.Escape) details.Hide(); };
+
+            var toolbar = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 47, Padding = new Padding(9, 7, 4, 0) };
+            toolbar.Controls.Add(Button("Add account", AddAccount));
+            toolbar.Controls.Add(Button("Refresh", async () => await Refresh()));
+            status.AutoSize = true;
+            status.ForeColor = Muted;
+            status.Margin = new Padding(10, 8, 0, 0);
+            toolbar.Controls.Add(status);
+            cards.Dock = DockStyle.Fill;
+            cards.FlowDirection = FlowDirection.TopDown;
+            cards.WrapContents = false;
+            cards.AutoScroll = true;
+            cards.Padding = new Padding(9);
+            details.Controls.Add(cards);
+            details.Controls.Add(toolbar);
+        }
+
+        private static Button Button(string text, Action click)
+        {
+            var button = new Button { Text = text, AutoSize = true, Height = 29, BackColor = Card,
+                ForeColor = Color.WhiteSmoke, FlatStyle = FlatStyle.Flat, TabStop = true, UseMnemonic = false };
+            button.FlatAppearance.BorderColor = Color.FromArgb(62, 75, 92);
+            button.Click += (s, e) => click();
+            return button;
+        }
+
+        private void PlaceStrip()
+        {
+            Rectangle bounds;
+            if (!docking || !Strip.TryPosition(strip.Size, out bounds))
+            {
+                if (strip.Visible) strip.Hide();
+                return;
+            }
+            if (strip.Bounds != bounds) strip.Bounds = bounds;
+            if (!strip.Visible) strip.Show();
+        }
+
+        private void ToggleDetails()
+        {
+            if (details.Visible) { details.Hide(); return; }
+            Rectangle working = Screen.FromPoint(Cursor.Position).WorkingArea;
+            Point anchor = strip.Visible ? new Point(strip.Right, strip.Top) : Cursor.Position;
+            if (strip.Visible) working = Screen.FromRectangle(strip.Bounds).WorkingArea;
+            details.Location = new Point(Math.Max(working.Left, Math.Min(working.Right - details.Width, anchor.X - details.Width)),
+                Math.Max(working.Top, Math.Min(working.Bottom - details.Height, anchor.Y - details.Height - 5)));
+            details.Show();
+            details.Activate();
+        }
+
+        private bool LoadSnapshots()
+        {
+            bool changed = false;
+            foreach (Account account in accounts.Where(a => a.Provider == "Claude" || a.Provider == "Grok"))
+            {
+                try
+                {
+                    var latest = Data.Read<Reading>(Data.Snapshot(account.Id));
+                    Reading previous;
+                    bool hadValue = readings.TryGetValue(account.Id, out previous);
+                    if (latest == null || latest.Windows == null) changed |= readings.Remove(account.Id);
+                    else if (!hadValue || latest.Observed != previous.Observed)
+                    { readings[account.Id] = latest; changed = true; }
+                }
+                catch (Exception) { changed |= readings.Remove(account.Id); }
+            }
+            return changed;
+        }
+
+        private async Task Refresh()
+        {
+            if (busy) return;
+            busy = true;
+            status.Text = "Refreshing…";
+            var active = accounts.Where(a => a.Provider == "OpenAI" || a.Provider == "Gemini").ToArray();
+            try
+            {
+                await Task.WhenAll(active.Select(async account =>
+                {
+                    try
+                    {
+                        var reading = await Task.Run(() => Sources.Poll(account));
+                        if (accounts.Contains(account))
+                        {
+                            readings[account.Id] = reading;
+                            errors.Remove(account.Id);
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        if (accounts.Contains(account))
+                            errors[account.Id] = ex is InvalidOperationException || ex is TimeoutException ?
+                                ex.Message : "Could not read quota. Check the CLI or sign-in.";
+                    }
+                }));
+                LoadSnapshots();
+                Draw();
+            }
+            finally { busy = false; if (!details.IsDisposed) status.Text = ""; }
+        }
+
+        private void Draw()
+        {
+            strip.Summary = Data.Providers.Select(provider =>
+            {
+                Account account = accounts.FirstOrDefault(a => a.Provider == provider && a.Pinned) ??
+                    accounts.FirstOrDefault(a => a.Provider == provider);
+                Reading reading;
+                if (account == null || !readings.TryGetValue(account.Id, out reading)) return "—";
+                var live = reading.Windows.Where(q => q != null && (!q.Resets.HasValue || q.Resets > DateTimeOffset.Now)).ToArray();
+                var least = live.Where(q => q.Remaining.HasValue).OrderBy(q => q.Remaining.Value).FirstOrDefault() ?? live.FirstOrDefault();
+                return least == null ? "—" : Remaining(least) + ((errors.ContainsKey(account.Id) ||
+                    DateTimeOffset.UtcNow - reading.Observed > TimeSpan.FromMinutes(10)) ? "*" : "");
+            }).ToArray();
+            strip.Invalidate();
+            string tooltip = string.Join("  ", Data.Providers.Select((p, i) => p + " " + strip.Summary[i]));
+            tray.Text = tooltip.Substring(0, Math.Min(63, tooltip.Length));
+            cards.SuspendLayout();
+            int scroll = -cards.AutoScrollPosition.Y;
+            while (cards.Controls.Count > 0) cards.Controls[0].Dispose();
+            if (accounts.Count == 0) cards.Controls.Add(new Label { Text = "Add an account to see its remaining quota.",
+                ForeColor = Muted, AutoSize = true, Margin = new Padding(6, 18, 0, 0) });
+            foreach (var account in accounts.OrderBy(a => Array.IndexOf(Data.Providers, a.Provider)))
+                cards.Controls.Add(AccountCard(account));
+            cards.ResumeLayout(true);
+            cards.AutoScrollPosition = new Point(0, scroll);
+        }
+
+        private Control AccountCard(Account account)
+        {
+            Color accent = Accents[Array.IndexOf(Data.Providers, account.Provider)];
+            var card = new FlowLayoutPanel { BackColor = Card, Width = 418, AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink, FlowDirection = FlowDirection.TopDown,
+                Padding = new Padding(10, 7, 10, 7), WrapContents = false, MinimumSize = new Size(418, 0) };
+            var heading = new Label { Text = account.Provider + "  /  " + account.Label + (account.Pinned ? "  •" : ""),
+                ForeColor = accent, AutoSize = false, AutoEllipsis = true, Width = 390, Height = 22, UseMnemonic = false };
+            card.Controls.Add(heading);
+            Reading reading;
+            string error;
+            if (readings.TryGetValue(account.Id, out reading))
+            {
+                foreach (var quota in reading.Windows.Where(q => q != null).Take(32))
+                {
+                    bool expired = quota.Resets.HasValue && quota.Resets <= DateTimeOffset.Now;
+                    string time = quota.Resets.HasValue ? "  ·  " + quota.Resets.Value.ToLocalTime().ToString("MM/dd HH:mm") : "";
+                    card.Controls.Add(new Label { Text = quota.Window + "  ·  " + (expired ? "Awaiting update" : Remaining(quota) + " remaining") + time,
+                        ForeColor = Color.WhiteSmoke, Width = 390, Height = 23, AutoEllipsis = true, UseMnemonic = false });
+                    if (!expired && quota.Remaining.HasValue) card.Controls.Add(new Meter(quota.Remaining.Value, accent));
+                }
+                card.Controls.Add(new Label { Text = (account.Provider == "Grok" ? "Manual entry  ·  " : "Last update  ·  ") +
+                    reading.Observed.ToLocalTime().ToString("MM/dd HH:mm"), ForeColor = Muted, AutoSize = true });
+            }
+            if (errors.TryGetValue(account.Id, out error) || reading == null)
+                card.Controls.Add(new Label { Text = error ?? "Waiting for usage data", ForeColor = Muted,
+                    AutoSize = true, MaximumSize = new Size(385, 0), UseMnemonic = false });
+            var actions = new FlowLayoutPanel { AutoSize = true, Margin = new Padding(0, 3, 0, 0), WrapContents = false };
+            if (account.Provider == "OpenAI") actions.Controls.Add(Button("Sign in", async () => await Login(account)));
+            if (account.Provider == "Claude") actions.Controls.Add(Button("Copy setup command", () => CopyClaude(account)));
+            if (account.Provider == "Grok")
+            {
+                actions.Controls.Add(Button("Enter usage", () => ManualGrok(account)));
+                actions.Controls.Add(Button("Dashboard", () => Process.Start("https://grok.com/dashboard/usage")));
+            }
+            actions.Controls.Add(Button("Pin", () =>
+            {
+                foreach (var other in accounts.Where(a => a.Provider == account.Provider)) other.Pinned = other == account;
+                Save(); Draw();
+            }));
+            actions.Controls.Add(Button("Remove", async () => await Remove(account)));
+            card.Controls.Add(actions);
+            return card;
+        }
+
+        private static string Remaining(Quota quota)
+        {
+            return quota.Remaining.HasValue ? quota.Remaining.Value.ToString("0.#") + "%" : quota.Amount ?? "—";
+        }
+
+        private void AddAccount()
+        {
+            if (busy) return;
+            using (var dialog = new Form { Text = "Add account", Size = new Size(325, 177), StartPosition = FormStartPosition.CenterParent,
+                FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false })
+            {
+                var providers = new ComboBox { Left = 14, Top = 13, Width = 275, DropDownStyle = ComboBoxStyle.DropDownList };
+                providers.Items.AddRange(Data.Providers);
+                providers.SelectedIndex = 0;
+                var name = new TextBox { Left = 14, Top = 47, Width = 275, MaxLength = 36 };
+                name.AccessibleName = "Account label";
+                var ok = new Button { Text = "Add", Left = 214, Top = 81, DialogResult = DialogResult.OK };
+                dialog.Controls.AddRange(new Control[] { providers, name, ok });
+                dialog.AcceptButton = ok;
+                if (dialog.ShowDialog(details) != DialogResult.OK) return;
+                string provider = (string)providers.SelectedItem;
+                if (provider == "Gemini" && accounts.Any(a => a.Provider == provider))
+                { MessageBox.Show(details, "Gemini follows the active Antigravity CLI sign-in."); return; }
+                accounts.Add(new Account { Id = Guid.NewGuid().ToString("N"), Provider = provider,
+                    Label = string.IsNullOrWhiteSpace(name.Text) ? "Account " + (accounts.Count(a => a.Provider == provider) + 1) : name.Text.Trim() });
+                Save(); Draw();
+            }
+        }
+
+        private void Save() { Data.Save(Data.ConfigPath, accounts); }
+
+        private async Task Login(Account account)
+        {
+            if (busy) return;
+            busy = true;
+            status.Text = "Finish sign-in in your browser…";
+            bool success = false;
+            try { await Task.Run(() => Sources.CodexLogin(account, false)); success = true; }
+            catch (Exception ex)
+            { MessageBox.Show(details, ex is InvalidOperationException ? ex.Message : "Codex sign-in failed."); }
+            finally { busy = false; status.Text = ""; }
+            if (success) await Refresh();
+        }
+
+        private async Task Remove(Account account)
+        {
+            if (busy) return;
+            if (MessageBox.Show(details, "Remove " + account.Label + " from the minibar?", "Remove account",
+                MessageBoxButtons.YesNo) != DialogResult.Yes) return;
+            busy = true;
+            try
+            {
+                if (account.Provider == "OpenAI" && Directory.Exists(Data.CodexHome(account.Id)))
+                    await Task.Run(() => Sources.CodexLogin(account, true));
+                Data.WithSnapshotLock(account.Id, () =>
+                {
+                    int index = accounts.IndexOf(account);
+                    accounts.RemoveAt(index);
+                    try { Save(); }
+                    catch { accounts.Insert(index, account); throw; }
+                    File.Delete(Data.Snapshot(account.Id));
+                });
+                readings.Remove(account.Id);
+                errors.Remove(account.Id);
+                Draw();
+            }
+            catch (Exception) { MessageBox.Show(details, "Could not finish removal. Check that Codex is installed and try again."); }
+            finally { busy = false; }
+        }
+
+        private void CopyClaude(Account account)
+        {
+            string command = "\"" + Application.ExecutablePath.Replace('\\', '/') + "\" --claude-sample " + account.Id;
+            try { Clipboard.SetText(command); MessageBox.Show(details, "Command copied. Set it as the Claude Code statusLine command for this account.", "Claude Code"); }
+            catch (Exception) { MessageBox.Show(details, "Could not copy the command."); }
+        }
+
+        private void ManualGrok(Account account)
+        {
+            using (var dialog = new Form { Text = "Grok remaining percentage", Size = new Size(325, 175),
+                FormBorderStyle = FormBorderStyle.FixedDialog, StartPosition = FormStartPosition.CenterParent,
+                MaximizeBox = false, MinimizeBox = false })
+            {
+                var percent = new NumericUpDown { Left = 14, Top = 12, Width = 100, Maximum = 100, DecimalPlaces = 1 };
+                var reset = new DateTimePicker { Left = 14, Top = 46, Width = 275, Format = DateTimePickerFormat.Custom,
+                    CustomFormat = "'Reset'  yyyy-MM-dd HH:mm", ShowCheckBox = true, Checked = false };
+                var ok = new Button { Text = "Save", Left = 214, Top = 79, DialogResult = DialogResult.OK };
+                dialog.Controls.AddRange(new Control[] { percent, reset, ok });
+                dialog.AcceptButton = ok;
+                if (dialog.ShowDialog(details) != DialogResult.OK) return;
+                var reading = Data.NewReading(new[] { new Quota { Window = "Subscription",
+                    Remaining = (double)percent.Value, Resets = reset.Checked ? new DateTimeOffset(reset.Value) : (DateTimeOffset?)null } });
+                Data.Save(Data.Snapshot(account.Id), reading);
+                readings[account.Id] = reading;
+                Draw();
+            }
+        }
+
+        protected override void ExitThreadCore()
+        {
+            refresh.Stop(); placement.Stop();
+            tray.Visible = false;
+            tray.ContextMenuStrip.Dispose();
+            tray.Dispose();
+            refresh.Dispose(); placement.Dispose();
+            strip.Dispose(); details.Dispose();
+            base.ExitThreadCore();
+        }
+
+        private sealed class Meter : Control
+        {
+            private readonly double percentage;
+            private readonly Color accent;
+            public Meter(double value, Color color)
+            { percentage = Math.Max(0, Math.Min(value, 100)); accent = color; Size = new Size(382, 4); Margin = new Padding(5, 0, 0, 4); }
+            protected override void OnPaint(PaintEventArgs e)
+            {
+                using (var track = new SolidBrush(Color.FromArgb(52, 67, 83)))
+                using (var fill = new SolidBrush(accent))
+                {
+                    e.Graphics.FillRectangle(track, ClientRectangle);
+                    e.Graphics.FillRectangle(fill, 0, 0, (float)(ClientSize.Width * percentage / 100), ClientSize.Height);
+                }
+            }
+        }
+
+        private sealed class Strip : Form
+        {
+            [StructLayout(LayoutKind.Sequential)]
+            private struct Rect { public int Left, Top, Right, Bottom; }
+            [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr FindWindow(string cls, string title);
+            [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string title);
+            [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr handle, out Rect rect);
+            [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr handle);
+            private static readonly string[] ShortNames = { "OAI", "Claude", "Gemini", "Grok" };
+            public string[] Summary = { "—", "—", "—", "—" };
+            public Strip()
+            {
+                FormBorderStyle = FormBorderStyle.None;
+                StartPosition = FormStartPosition.Manual;
+                ShowInTaskbar = false;
+                TopMost = true;
+                BackColor = Background;
+                Font = new Font("Segoe UI", 9);
+                ClientSize = new Size(354, 29);
+                Cursor = Cursors.Hand;
+                DoubleBuffered = true;
+                AccessibleName = "LLM usage, click for details";
+            }
+            protected override bool ShowWithoutActivation { get { return true; } }
+            protected override CreateParams CreateParams
+            {
+                get { var value = base.CreateParams; value.ExStyle |= 0x08000000 | 0x00000080; return value; }
+            }
+            protected override void OnPaint(PaintEventArgs e)
+            {
+                const TextFormatFlags options = TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix |
+                    TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis;
+                for (int i = 0; i < ShortNames.Length; i++)
+                {
+                    int left = i * ClientSize.Width / 4;
+                    int width = ClientSize.Width / 4;
+                    string text = ShortNames[i] + " " + Summary[i];
+                    TextRenderer.DrawText(e.Graphics, text, Font, new Rectangle(left + 5, 0, width - 9, ClientSize.Height), Accents[i], options);
+                    if (i != 0) e.Graphics.DrawLine(Pens.DimGray, left, 8, left, ClientSize.Height - 8);
+                }
+            }
+            public static bool TryPosition(Size size, out Rectangle bounds)
+            {
+                bounds = Rectangle.Empty;
+                IntPtr taskbar = FindWindow("Shell_TrayWnd", null);
+                Rect bar, tray;
+                if (taskbar == IntPtr.Zero || !IsWindowVisible(taskbar) || !GetWindowRect(taskbar, out bar)) return false;
+                if (bar.Right - bar.Left < 2 * size.Width || bar.Bottom - bar.Top < size.Height) return false;
+                Rectangle screen = Screen.FromHandle(taskbar).Bounds;
+                if (bar.Top < screen.Top || bar.Top + size.Height > screen.Bottom) return false;
+                IntPtr area = FindWindowEx(taskbar, IntPtr.Zero, "TrayNotifyWnd", null);
+                if (area == IntPtr.Zero || !GetWindowRect(area, out tray)) return false;
+                int x = tray.Left - size.Width - 6;
+                if (x < bar.Left + size.Width) return false;
+                bounds = new Rectangle(x, bar.Top + (bar.Bottom - bar.Top - size.Height) / 2, size.Width, size.Height);
+                return true;
+            }
+        }
+    }
+}
