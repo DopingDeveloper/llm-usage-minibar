@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
@@ -42,17 +43,32 @@ namespace Minibar
 
         private static void Check()
         {
-            var work = new Account { Provider = "OpenAI", Label = "Work", Pinned = true };
-            var personal = new Account { Provider = "OpenAI", Label = "Personal" };
-            var summary = TaskbarSummary.Build(new[] { personal, work }, a => a == work ? "49%" : "0%");
-            Assert(summary[0].Name == "OAI Work" && summary[0].Value == "49%" &&
-                summary[1].Name == "OAI Personal" && summary[1].Value == "0%",
-                "Both OpenAI accounts are shown, with the pinned account first");
-            Assert(TaskbarSummary.Fit(summary, 270).Count(item => item.HasAccount) == 2,
-                "Accounts take priority over placeholders when space is limited");
-            var narrow = TaskbarSummary.Fit(summary, 185);
+            var work = new Account { Id = "a", Provider = "OpenAI", Label = "Work", Pinned = true };
+            var personal = new Account { Id = "b", Provider = "OpenAI", Label = "Personal" };
+            var claudeAccount = new Account { Id = "c", Provider = "Claude" };
+            var now = DateTimeOffset.UtcNow;
+            var readings = new Dictionary<string, Reading> {
+                { work.Id, Data.NewReading(new[] {
+                    new Quota { Window = "Week", Remaining = 0 },
+                    new Quota { Window = "5h", Remaining = 100 },
+                    new Quota { Window = "Other Week", Remaining = 50 }
+                }) },
+                { personal.Id, Data.NewReading(new[] {
+                    new Quota { Window = "Week", Remaining = 49 },
+                    new Quota { Window = "5h", Remaining = 20, Resets = now.AddMinutes(-1) }
+                }) }
+            };
+            var summary = TaskbarSummary.Build(new[] { personal, work, claudeAccount }, readings, id => false, now);
+            Assert(summary.Length == 2 && summary[0].Name == "Work" && summary[0].Value == "X5h 100%  X7d 0%" &&
+                summary[1].Name == "Personal" && summary[1].Value == "X7d 49%",
+                "Show available quota windows, including zero, without missing or expired placeholders");
+            int needed = summary.Sum(item => item.Width);
+            Assert(TaskbarSummary.Fit(summary, needed).Length == 2, "Both account summaries fit at their measured allocation");
+            var narrow = TaskbarSummary.Fit(summary, summary[0].Width + 45);
             Assert(narrow.Length == 2 && narrow[0] == summary[0] && narrow[1].Name == "+1",
                 "Overflow counts accounts hidden from the minibar");
+            Assert(TaskbarSummary.Build(new[] { claudeAccount }, readings, id => false, now).Length == 0,
+                "No account data means no minibar items");
             string desktopRoot = @"C:\Program Files\WindowsApps\OpenAI.Codex_test";
             string packaged = Path.Combine(desktopRoot, "app", "resources", "codex.exe");
             string explicitPath = @"D:\Tools\codex.exe";

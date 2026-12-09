@@ -65,7 +65,8 @@ namespace Minibar
         private readonly System.Windows.Forms.Timer refresh = new System.Windows.Forms.Timer { Interval = 180000 };
         private readonly System.Windows.Forms.Timer placement = new System.Windows.Forms.Timer { Interval = 1000 };
         private readonly NotifyIcon tray = new NotifyIcon();
-        private readonly Strip strip = new Strip();
+        private readonly Dictionary<IntPtr, Strip> strips = new Dictionary<IntPtr, Strip>();
+        private SummaryItem[] summary = new SummaryItem[0];
         private readonly Form details = new Form();
         private readonly FlowLayoutPanel cards = new FlowLayoutPanel();
         private readonly Label status = new Label();
@@ -98,16 +99,14 @@ namespace Minibar
             tray.ContextMenuStrip = menu;
             tray.MouseClick += (s, e) => { if (e.Button == MouseButtons.Left) ToggleDetails(); };
             tray.Visible = true;
-            strip.Click += (s, e) => ToggleDetails();
             refresh.Tick += async (s, e) => await Refresh();
             placement.Tick += (s, e) =>
             {
-                PlaceStrip();
                 if (LoadSnapshots()) Draw();
+                else UpdateStrips();
             };
             refresh.Start();
             placement.Start();
-            PlaceStrip();
             Draw();
             Application.Idle += FirstRefresh;
         }
@@ -160,22 +159,40 @@ namespace Minibar
 
         private void PlaceStrip()
         {
-            Rectangle bounds;
-            if (!docking || !strip.TryPosition(out bounds))
+            var taskbars = docking && summary.Length > 0 ? Strip.Taskbars().ToArray() : new IntPtr[0];
+            foreach (IntPtr handle in strips.Keys.Except(taskbars).ToArray())
             {
-                if (strip.Visible) strip.Hide();
-                return;
+                strips[handle].Dispose();
+                strips.Remove(handle);
             }
-            if (strip.Bounds != bounds) strip.Bounds = bounds;
-            if (!strip.Visible) strip.Show();
+            foreach (IntPtr handle in taskbars)
+            {
+                Strip bar;
+                if (!strips.TryGetValue(handle, out bar))
+                {
+                    bar = new Strip();
+                    bar.Click += (s, e) => ToggleDetails((Strip)s);
+                    strips.Add(handle, bar);
+                }
+                bar.SetSummary(summary);
+                Rectangle bounds;
+                if (!bar.TryPosition(handle, out bounds))
+                {
+                    if (bar.Visible) bar.Hide();
+                    continue;
+                }
+                if (bar.Bounds != bounds) bar.Bounds = bounds;
+                if (!bar.Visible) bar.Show();
+            }
         }
 
-        private void ToggleDetails()
+        private void ToggleDetails(Strip bar = null)
         {
-            if (details.Visible) { details.Hide(); return; }
-            Rectangle working = Screen.FromPoint(Cursor.Position).WorkingArea;
-            Point anchor = strip.Visible ? new Point(strip.Right, strip.Top) : Cursor.Position;
-            if (strip.Visible) working = Screen.FromRectangle(strip.Bounds).WorkingArea;
+            Point anchor = bar == null ? Cursor.Position : new Point(bar.Right - 1, bar.Top);
+            var screen = bar == null ? Screen.FromPoint(anchor) : Screen.FromRectangle(bar.Bounds);
+            if (details.Visible && Screen.FromRectangle(details.Bounds).DeviceName == screen.DeviceName)
+            { details.Hide(); return; }
+            Rectangle working = screen.WorkingArea;
             details.Location = new Point(Math.Max(working.Left, Math.Min(working.Right - details.Width, anchor.X - details.Width)),
                 Math.Max(working.Top, Math.Min(working.Bottom - details.Height, anchor.Y - details.Height - 5)));
             details.Show();
@@ -235,11 +252,7 @@ namespace Minibar
 
         private void Draw()
         {
-            strip.Summary = TaskbarSummary.Build(accounts, SummaryValue);
-            strip.Invalidate();
-            PlaceStrip();
-            string tooltip = string.Join("  ", strip.Summary.Select(item => item.Name + " " + item.Value));
-            tray.Text = tooltip.Length <= 63 ? tooltip : "LLM Usage Minibar · Click for all accounts";
+            UpdateStrips();
             cards.SuspendLayout();
             int scroll = -cards.AutoScrollPosition.Y;
             while (cards.Controls.Count > 0) cards.Controls[0].Dispose();
@@ -251,15 +264,13 @@ namespace Minibar
             cards.AutoScrollPosition = new Point(0, scroll);
         }
 
-        private string SummaryValue(Account account)
+        private void UpdateStrips()
         {
-            Reading reading;
-            if (!readings.TryGetValue(account.Id, out reading)) return "—";
-            var now = DateTimeOffset.UtcNow;
-            var live = reading.Windows.Where(q => q != null && (!q.Resets.HasValue || q.Resets > now)).ToArray();
-            var least = live.Where(q => q.Remaining.HasValue).OrderBy(q => q.Remaining.Value).FirstOrDefault() ?? live.FirstOrDefault();
-            return least == null ? "—" : Remaining(least) + ((errors.ContainsKey(account.Id) ||
-                now - reading.Observed > TimeSpan.FromMinutes(10)) ? "*" : "");
+            summary = TaskbarSummary.Build(accounts, readings, errors.ContainsKey, DateTimeOffset.UtcNow);
+            PlaceStrip();
+            string tooltip = string.Join("  ", summary.Select(item => (item.Name + " " + item.Value).Trim()));
+            string title = tooltip.Length == 0 || tooltip.Length > 63 ? "LLM Usage Minibar · Click for all accounts" : tooltip;
+            if (tray.Text != title) tray.Text = title;
         }
 
         private Control AccountCard(Account account)
@@ -603,7 +614,8 @@ namespace Minibar
             tray.ContextMenuStrip.Dispose();
             tray.Dispose();
             refresh.Dispose(); placement.Dispose();
-            strip.Dispose(); details.Dispose();
+            foreach (var bar in strips.Values) bar.Dispose();
+            details.Dispose();
             base.ExitThreadCore();
         }
 
@@ -632,7 +644,7 @@ namespace Minibar
             [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string title);
             [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr handle, out Rect rect);
             [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr handle);
-            public SummaryItem[] Summary = TaskbarSummary.Build(new Account[0], account => "—");
+            private SummaryItem[] summary = new SummaryItem[0];
             public Strip()
             {
                 FormBorderStyle = FormBorderStyle.None;
@@ -647,6 +659,13 @@ namespace Minibar
                 AccessibleName = "LLM usage, click for details";
             }
             protected override bool ShowWithoutActivation { get { return true; } }
+            public void SetSummary(SummaryItem[] items)
+            {
+                bool changed = !summary.Select(item => item.Name + "\n" + item.Value)
+                    .SequenceEqual(items.Select(item => item.Name + "\n" + item.Value));
+                summary = items;
+                if (changed) Invalidate();
+            }
             protected override CreateParams CreateParams
             {
                 get { var value = base.CreateParams; value.ExStyle |= 0x08000000 | 0x00000080; return value; }
@@ -656,36 +675,48 @@ namespace Minibar
                 const TextFormatFlags options = TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix |
                     TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine;
                 int left = 0;
-                foreach (SummaryItem item in TaskbarSummary.Fit(Summary, ClientSize.Width))
+                foreach (SummaryItem item in TaskbarSummary.Fit(summary, ClientSize.Width))
                 {
                     Color color = item.ProviderIndex < 0 ? Muted : Accents[item.ProviderIndex];
                     if (left != 0) e.Graphics.DrawLine(Pens.DimGray, left, 8, left, ClientSize.Height - 8);
                     int valueWidth = string.IsNullOrEmpty(item.Value) ? 0 :
-                        Math.Min(item.Width - 20, TextRenderer.MeasureText(e.Graphics, item.Value, Font, new Size(1000, ClientSize.Height), options).Width + 4);
-                    TextRenderer.DrawText(e.Graphics, item.Name, Font, new Rectangle(left + 5, 0, item.Width - 10 - valueWidth, ClientSize.Height),
+                        Math.Min(item.Width - 10, TextRenderer.MeasureText(e.Graphics, item.Value, Font, new Size(1000, ClientSize.Height), options).Width + 4);
+                    int nameWidth = item.Width - 10 - valueWidth;
+                    if (!string.IsNullOrEmpty(item.Name) && nameWidth > 0)
+                        TextRenderer.DrawText(e.Graphics, item.Name, Font, new Rectangle(left + 5, 0, nameWidth, ClientSize.Height),
                         color, options | TextFormatFlags.EndEllipsis);
                     if (valueWidth > 0)
                         TextRenderer.DrawText(e.Graphics, item.Value, Font,
-                            new Rectangle(left + item.Width - 5 - valueWidth, 0, valueWidth, ClientSize.Height), color, options);
+                            new Rectangle(left + (string.IsNullOrEmpty(item.Name) ? 5 : item.Width - 5 - valueWidth), 0, valueWidth, ClientSize.Height),
+                            color, options | TextFormatFlags.EndEllipsis);
                     left += item.Width;
                 }
             }
-            public bool TryPosition(out Rectangle bounds)
+            public static IEnumerable<IntPtr> Taskbars()
+            {
+                IntPtr primary = FindWindow("Shell_TrayWnd", null);
+                if (primary != IntPtr.Zero) yield return primary;
+                IntPtr handle = IntPtr.Zero;
+                while ((handle = FindWindowEx(IntPtr.Zero, handle, "Shell_SecondaryTrayWnd", null)) != IntPtr.Zero)
+                    yield return handle;
+            }
+
+            public bool TryPosition(IntPtr taskbar, out Rectangle bounds)
             {
                 bounds = Rectangle.Empty;
-                IntPtr taskbar = FindWindow("Shell_TrayWnd", null);
                 Rect bar, tray;
                 if (taskbar == IntPtr.Zero || !IsWindowVisible(taskbar) || !GetWindowRect(taskbar, out bar)) return false;
                 int height = Height;
-                if (bar.Bottom - bar.Top < height) return false;
+                if (bar.Right - bar.Left < 2 * (bar.Bottom - bar.Top) || bar.Bottom - bar.Top < height) return false;
                 Rectangle screen = Screen.FromHandle(taskbar).Bounds;
-                if (bar.Top < screen.Top || bar.Top + height > screen.Bottom) return false;
+                if (Math.Min(bar.Bottom, screen.Bottom) - Math.Max(bar.Top, screen.Top) < height) return false;
                 IntPtr area = FindWindowEx(taskbar, IntPtr.Zero, "TrayNotifyWnd", null);
-                if (area == IntPtr.Zero || !GetWindowRect(area, out tray)) return false;
-                int available = (tray.Left - bar.Left - 6) / 2;
-                int width = TaskbarSummary.Fit(Summary, available).Sum(item => item.Width);
+                int right = area != IntPtr.Zero && GetWindowRect(area, out tray) && tray.Left > bar.Left && tray.Left <= bar.Right
+                    ? tray.Left : bar.Right - 160;
+                int available = (right - bar.Left - 6) / 2;
+                int width = TaskbarSummary.Fit(summary, available).Sum(item => item.Width);
                 if (width == 0) return false;
-                bounds = new Rectangle(tray.Left - width - 6, bar.Top + (bar.Bottom - bar.Top - height) / 2, width, height);
+                bounds = new Rectangle(right - width - 6, bar.Top + (bar.Bottom - bar.Top - height) / 2, width, height);
                 return true;
             }
         }

@@ -164,7 +164,7 @@ namespace Minibar
         private static void InitializeCodex(Process process, CancellationToken cancellation)
         {
             process.StandardInput.AutoFlush = true;
-            process.StandardInput.WriteLine("{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"llm_usage_minibar\",\"version\":\"0.2.2\"}}}");
+            process.StandardInput.WriteLine("{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"llm_usage_minibar\",\"version\":\"0.2.3\"}}}");
             Response(process, 1, cancellation);
             process.StandardInput.WriteLine("{\"method\":\"initialized\"}");
         }
