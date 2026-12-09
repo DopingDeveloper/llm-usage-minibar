@@ -42,6 +42,17 @@ namespace Minibar
 
         private static void Check()
         {
+            var work = new Account { Provider = "OpenAI", Label = "Work", Pinned = true };
+            var personal = new Account { Provider = "OpenAI", Label = "Personal" };
+            var summary = TaskbarSummary.Build(new[] { personal, work }, a => a == work ? "49%" : "0%");
+            Assert(summary[0].Name == "OAI Work" && summary[0].Value == "49%" &&
+                summary[1].Name == "OAI Personal" && summary[1].Value == "0%",
+                "Both OpenAI accounts are shown, with the pinned account first");
+            Assert(TaskbarSummary.Fit(summary, 270).Count(item => item.HasAccount) == 2,
+                "Accounts take priority over placeholders when space is limited");
+            var narrow = TaskbarSummary.Fit(summary, 185);
+            Assert(narrow.Length == 2 && narrow[0] == summary[0] && narrow[1].Name == "+1",
+                "Overflow counts accounts hidden from the minibar");
             string desktopRoot = @"C:\Program Files\WindowsApps\OpenAI.Codex_test";
             string packaged = Path.Combine(desktopRoot, "app", "resources", "codex.exe");
             string explicitPath = @"D:\Tools\codex.exe";

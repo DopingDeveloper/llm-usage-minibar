@@ -161,7 +161,7 @@ namespace Minibar
         private void PlaceStrip()
         {
             Rectangle bounds;
-            if (!docking || !Strip.TryPosition(strip.Size, out bounds))
+            if (!docking || !strip.TryPosition(out bounds))
             {
                 if (strip.Visible) strip.Hide();
                 return;
@@ -235,20 +235,11 @@ namespace Minibar
 
         private void Draw()
         {
-            strip.Summary = Data.Providers.Select(provider =>
-            {
-                Account account = accounts.FirstOrDefault(a => a.Provider == provider && a.Pinned) ??
-                    accounts.FirstOrDefault(a => a.Provider == provider);
-                Reading reading;
-                if (account == null || !readings.TryGetValue(account.Id, out reading)) return "—";
-                var live = reading.Windows.Where(q => q != null && (!q.Resets.HasValue || q.Resets > DateTimeOffset.Now)).ToArray();
-                var least = live.Where(q => q.Remaining.HasValue).OrderBy(q => q.Remaining.Value).FirstOrDefault() ?? live.FirstOrDefault();
-                return least == null ? "—" : Remaining(least) + ((errors.ContainsKey(account.Id) ||
-                    DateTimeOffset.UtcNow - reading.Observed > TimeSpan.FromMinutes(10)) ? "*" : "");
-            }).ToArray();
+            strip.Summary = TaskbarSummary.Build(accounts, SummaryValue);
             strip.Invalidate();
-            string tooltip = string.Join("  ", Data.Providers.Select((p, i) => p + " " + strip.Summary[i]));
-            tray.Text = tooltip.Substring(0, Math.Min(63, tooltip.Length));
+            PlaceStrip();
+            string tooltip = string.Join("  ", strip.Summary.Select(item => item.Name + " " + item.Value));
+            tray.Text = tooltip.Length <= 63 ? tooltip : "LLM Usage Minibar · Click for all accounts";
             cards.SuspendLayout();
             int scroll = -cards.AutoScrollPosition.Y;
             while (cards.Controls.Count > 0) cards.Controls[0].Dispose();
@@ -260,15 +251,31 @@ namespace Minibar
             cards.AutoScrollPosition = new Point(0, scroll);
         }
 
+        private string SummaryValue(Account account)
+        {
+            Reading reading;
+            if (!readings.TryGetValue(account.Id, out reading)) return "—";
+            var now = DateTimeOffset.UtcNow;
+            var live = reading.Windows.Where(q => q != null && (!q.Resets.HasValue || q.Resets > now)).ToArray();
+            var least = live.Where(q => q.Remaining.HasValue).OrderBy(q => q.Remaining.Value).FirstOrDefault() ?? live.FirstOrDefault();
+            return least == null ? "—" : Remaining(least) + ((errors.ContainsKey(account.Id) ||
+                now - reading.Observed > TimeSpan.FromMinutes(10)) ? "*" : "");
+        }
+
         private Control AccountCard(Account account)
         {
             Color accent = Accents[Array.IndexOf(Data.Providers, account.Provider)];
             var card = new FlowLayoutPanel { BackColor = Card, Width = 418, AutoSize = true,
                 AutoSizeMode = AutoSizeMode.GrowAndShrink, FlowDirection = FlowDirection.TopDown,
                 Padding = new Padding(10, 7, 10, 7), WrapContents = false, MinimumSize = new Size(418, 0) };
+            var header = new Panel { Size = new Size(390, 34), Margin = new Padding(0) };
             var heading = new Label { Text = account.Provider + "  /  " + account.Label + (account.Pinned ? "  •" : ""),
-                ForeColor = accent, AutoSize = false, AutoEllipsis = true, Width = 390, Height = 22, UseMnemonic = false };
-            card.Controls.Add(heading);
+                ForeColor = accent, AutoSize = false, AutoEllipsis = true, Size = new Size(310, 26),
+                Location = new Point(3, 0), TextAlign = ContentAlignment.MiddleLeft, UseMnemonic = false };
+            var rename = Button("Rename", () => RenameAccount(account));
+            rename.Location = new Point(316, 0);
+            header.Controls.AddRange(new Control[] { heading, rename });
+            card.Controls.Add(header);
             Reading reading;
             string error;
             if (readings.TryGetValue(account.Id, out reading))
@@ -413,6 +420,36 @@ namespace Minibar
         }
 
         private void Save() { Data.Save(Data.ConfigPath, accounts); }
+
+        private void RenameAccount(Account account)
+        {
+            if (busy) return;
+            using (var dialog = new Form { Text = "Rename " + account.Provider + " account",
+                ClientSize = new Size(337, 144), StartPosition = FormStartPosition.CenterParent,
+                FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false })
+            {
+                var label = new Label { Text = "Nickname", Left = 14, Top = 13, AutoSize = true };
+                var name = new TextBox { Text = account.Label, Left = 14, Top = 34, Width = 309,
+                    MaxLength = 36, AccessibleName = "Nickname" };
+                var hint = new Label { Text = "This name appears on the minibar and account card.",
+                    Left = 14, Top = 63, Width = 309, Height = 28 };
+                var save = new Button { Text = "Save", Left = 248, Top = 103, DialogResult = DialogResult.OK };
+                var cancel = new Button { Text = "Cancel", Left = 167, Top = 103, DialogResult = DialogResult.Cancel };
+                name.TextChanged += (s, e) => save.Enabled = !string.IsNullOrWhiteSpace(name.Text);
+                save.Enabled = !string.IsNullOrWhiteSpace(name.Text);
+                dialog.Controls.AddRange(new Control[] { label, name, hint, cancel, save });
+                dialog.AcceptButton = save;
+                dialog.CancelButton = cancel;
+                dialog.ActiveControl = name;
+                name.SelectAll();
+                if (dialog.ShowDialog(details) != DialogResult.OK || string.IsNullOrWhiteSpace(name.Text)) return;
+                string previous = account.Label;
+                account.Label = name.Text.Trim();
+                try { Save(); }
+                catch (Exception) { account.Label = previous; MessageBox.Show(details, "Could not save the nickname."); return; }
+                Draw();
+            }
+        }
 
         private async Task LocateCodex()
         {
@@ -595,8 +632,7 @@ namespace Minibar
             [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string title);
             [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr handle, out Rect rect);
             [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr handle);
-            private static readonly string[] ShortNames = { "OAI", "Claude", "Gemini", "Grok" };
-            public string[] Summary = { "—", "—", "—", "—" };
+            public SummaryItem[] Summary = TaskbarSummary.Build(new Account[0], account => "—");
             public Strip()
             {
                 FormBorderStyle = FormBorderStyle.None;
@@ -618,30 +654,38 @@ namespace Minibar
             protected override void OnPaint(PaintEventArgs e)
             {
                 const TextFormatFlags options = TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix |
-                    TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis;
-                for (int i = 0; i < ShortNames.Length; i++)
+                    TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine;
+                int left = 0;
+                foreach (SummaryItem item in TaskbarSummary.Fit(Summary, ClientSize.Width))
                 {
-                    int left = i * ClientSize.Width / 4;
-                    int width = ClientSize.Width / 4;
-                    string text = ShortNames[i] + " " + Summary[i];
-                    TextRenderer.DrawText(e.Graphics, text, Font, new Rectangle(left + 5, 0, width - 9, ClientSize.Height), Accents[i], options);
-                    if (i != 0) e.Graphics.DrawLine(Pens.DimGray, left, 8, left, ClientSize.Height - 8);
+                    Color color = item.ProviderIndex < 0 ? Muted : Accents[item.ProviderIndex];
+                    if (left != 0) e.Graphics.DrawLine(Pens.DimGray, left, 8, left, ClientSize.Height - 8);
+                    int valueWidth = string.IsNullOrEmpty(item.Value) ? 0 :
+                        Math.Min(item.Width - 20, TextRenderer.MeasureText(e.Graphics, item.Value, Font, new Size(1000, ClientSize.Height), options).Width + 4);
+                    TextRenderer.DrawText(e.Graphics, item.Name, Font, new Rectangle(left + 5, 0, item.Width - 10 - valueWidth, ClientSize.Height),
+                        color, options | TextFormatFlags.EndEllipsis);
+                    if (valueWidth > 0)
+                        TextRenderer.DrawText(e.Graphics, item.Value, Font,
+                            new Rectangle(left + item.Width - 5 - valueWidth, 0, valueWidth, ClientSize.Height), color, options);
+                    left += item.Width;
                 }
             }
-            public static bool TryPosition(Size size, out Rectangle bounds)
+            public bool TryPosition(out Rectangle bounds)
             {
                 bounds = Rectangle.Empty;
                 IntPtr taskbar = FindWindow("Shell_TrayWnd", null);
                 Rect bar, tray;
                 if (taskbar == IntPtr.Zero || !IsWindowVisible(taskbar) || !GetWindowRect(taskbar, out bar)) return false;
-                if (bar.Right - bar.Left < 2 * size.Width || bar.Bottom - bar.Top < size.Height) return false;
+                int height = Height;
+                if (bar.Bottom - bar.Top < height) return false;
                 Rectangle screen = Screen.FromHandle(taskbar).Bounds;
-                if (bar.Top < screen.Top || bar.Top + size.Height > screen.Bottom) return false;
+                if (bar.Top < screen.Top || bar.Top + height > screen.Bottom) return false;
                 IntPtr area = FindWindowEx(taskbar, IntPtr.Zero, "TrayNotifyWnd", null);
                 if (area == IntPtr.Zero || !GetWindowRect(area, out tray)) return false;
-                int x = tray.Left - size.Width - 6;
-                if (x < bar.Left + size.Width) return false;
-                bounds = new Rectangle(x, bar.Top + (bar.Bottom - bar.Top - size.Height) / 2, size.Width, size.Height);
+                int available = (tray.Left - bar.Left - 6) / 2;
+                int width = TaskbarSummary.Fit(Summary, available).Sum(item => item.Width);
+                if (width == 0) return false;
+                bounds = new Rectangle(tray.Left - width - 6, bar.Top + (bar.Bottom - bar.Top - height) / 2, width, height);
                 return true;
             }
         }
