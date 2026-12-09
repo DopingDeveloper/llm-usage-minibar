@@ -1,4 +1,8 @@
-param([switch]$Test)
+param(
+    [switch]$Test,
+    [switch]$Installer,
+    [string]$NsisCompiler
+)
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 $framework = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319'
@@ -18,3 +22,16 @@ if ($Test) {
     if ($LASTEXITCODE -ne 0) { throw 'Tests failed.' }
 }
 Write-Output $exe
+if ($Installer) {
+    if (-not $NsisCompiler) {
+        $command = Get-Command 'makensis.exe' -CommandType Application -ErrorAction SilentlyContinue
+        if ($command) { $NsisCompiler = $command.Source }
+        else { $NsisCompiler = Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe' }
+    }
+    $NsisCompiler = (Resolve-Path -LiteralPath $NsisCompiler).Path
+    Push-Location -LiteralPath $root
+    try {
+        & $NsisCompiler /V3 /WX 'installer.nsi'
+        if ($LASTEXITCODE -ne 0) { throw 'Installer compilation failed.' }
+    } finally { Pop-Location }
+}

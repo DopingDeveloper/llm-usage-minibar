@@ -14,7 +14,11 @@ Windows 작업표시줄의 시계 옆에서 계정별 남은 LLM 사용 한도�
 
 ![두 OpenAI 계정과 Claude, Gemini, Grok의 한도와 리셋 시각을 보여 주는 상세 창](docs/usage-details.png)
 
-## 빌드 및 실행
+## 설치 및 실행
+
+`LlmUsageMinibar-v0.2.0-windows-setup.exe`를 실행하면 현재 Windows 사용자에게 설치되고 시작 메뉴에 **LLM Usage Minibar**가 추가됩니다. 제거는 **설정 → 앱 → 설치된 앱**에서 할 수 있습니다. 제거 후에도 계정 설정과 사용량 기록은 사용자 데이터 폴더에 보관됩니다. 포터블 ZIP은 압축을 푼 뒤 EXE를 바로 실행하면 됩니다.
+
+## 소스에서 빌드
 
 Windows 10/11의 64비트 Windows PowerShell과 .NET Framework 4.x 컴파일러를 사용합니다. 외부 패키지 설치와 관리자 권한이 필요 없습니다.
 
@@ -22,6 +26,8 @@ Windows 10/11의 64비트 Windows PowerShell과 .NET Framework 4.x 컴파일러�
 .\build.ps1 -Test
 .\dist\LlmUsageMinibar.exe
 ```
+
+설치 파일까지 빌드하려면 NSIS 3의 `makensis.exe`를 설치하거나 압축을 풀어 두고 `.\build.ps1 -Test -Installer -NsisCompiler 'C:\Tools\NSIS\makensis.exe'`를 실행합니다.
 
 시계 옆 막대는 가로로 배치된 기본 작업표시줄에 표시합니다. 막대가 다른 작업표시줄 항목을 가리거나 Windows 구성이 맞지 않으면 시계 옆 트레이 아이콘의 **Clock-side minibar**를 끄고 트레이에서 상세 창을 열 수 있습니다. 자동 숨김, 배율과 Explorer 버전에 따라 막대 위치가 달라질 수 있습니다.
 
