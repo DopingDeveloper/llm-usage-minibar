@@ -29,12 +29,24 @@ Windows 10/11의 64비트 Windows PowerShell과 .NET Framework 4.x 컴파일러�
 
 | 공급자 | 설정 | 갱신 |
 | --- | --- | --- |
-| OpenAI | 공식 `codex.exe`를 PATH에 넣고 **Add account → OpenAI → Sign in**으로 브라우저에서 로그인합니다. 필요하면 계정을 추가해 반복합니다. | 3분마다 Codex app-server에서 조회 |
+| OpenAI | 공식 `codex.exe`를 PATH에 넣고 **Add account → OpenAI**를 선택한 뒤 **Sign in** 또는 **Device code**로 로그인합니다. 필요하면 계정을 추가해 반복합니다. | 3분마다 Codex app-server에서 조회 |
 | Claude | 계정을 추가하고 **Copy setup command**를 눌러 아래 상태줄 설정을 적용합니다. 기존 Claude Code 로그인은 공식 CLI가 관리합니다. 계정별 Claude Code 프로필마다 위젯의 별도 계정을 연결할 수 있습니다. | Claude Code 상태줄에서 새 한도 값을 보낼 때 |
 | Gemini | 이미 로그인한 공식 Antigravity CLI `agy.exe` 1.5.22 이상을 PATH에 넣고 **Gemini** 계정을 하나 추가합니다. | 3분마다 `agy usage --json`에서 활성 Antigravity 계정 조회 |
 | Grok | **Dashboard**에서 공식 사용량을 확인하고 **Enter usage**로 남은 비율과 선택적 리셋 시각을 입력합니다. | 수동, 마지막 입력 시각 표시 |
 
 Gemini 항목은 Antigravity 모델 풀을 표시합니다. Grok은 이 버전에서 자동 조회를 지원하지 않습니다.
+
+## 추가 크레딧
+
+상세 창의 **Extra credits**는 구독 한도 이후 쓸 수 있는 잔액입니다. OpenAI는 Codex가 보고하는 잔액을 자동 표시합니다. Claude, Gemini, Grok은 계정의 **Credits** 버튼에서 공식 페이지나 CLI에서 확인한 잔액과 단위를 기록할 수 있습니다. 수동 값에는 기록 시각이 표시되며 자동 갱신되지 않습니다.
+
+## 기기 코드 로그인
+
+OpenAI 계정의 **Device code**를 누르면 앱에 코드가 표시됩니다. **Open ChatGPT device page**에서 원하는 계정으로 로그인하고 코드를 입력합니다. 개인 계정의 보안 설정 또는 워크스페이스 관리자가 기기 코드 로그인을 허용해야 합니다. 앱은 코드를 화면에만 표시합니다. [OpenAI 기기 코드 안내](https://learn.chatgpt.com/docs/auth#login-on-headless-devices)
+
+Claude는 공식 Claude Code 로그인 세션을 사용합니다. Gemini는 Windows에서 Antigravity의 공식 브라우저 로그인을 사용하고, 공식 원격 SSH 환경에서는 브라우저에서 받은 인증 코드를 CLI에 입력할 수 있습니다. Grok CLI에도 기기 코드가 있지만 그 CLI는 자격 증명을 파일에 저장하므로, 이 위젯의 Grok 계정은 대시보드와 수동 입력을 사용합니다. [Claude 인증](https://code.claude.com/docs/en/authentication) · [Antigravity 인증](https://antigravity.google/docs/install/) · [Grok CLI 인증 및 저장 방식](https://github.com/xai-org/grok-build/blob/main/crates/codegen/xai-grok-pager/docs/user-guide/02-authentication.md)
+
+### Claude 상태줄 연결
 
 Claude Code 프로필의 `settings.json`에 아래 항목을 병합합니다. 실제 경로와 계정 ID는 **Copy setup command**에서 가져옵니다. JSON 문자열에는 따옴표와 역슬래시 이스케이프가 필요합니다. 경로에 공백이 있는 경우 실행 파일 경로의 따옴표를 유지합니다.
 
@@ -54,7 +66,7 @@ Claude Code 프로필의 `settings.json`에 아래 항목을 병합합니다. �
 - OpenAI 로그인 정보는 계정별로 Windows 자격 증명 저장소에 보관됩니다. 저장소를 사용할 수 없는 환경에서는 로그인이 중단됩니다.
 - OpenAI 삭제는 해당 전용 프로필에서 공식 `codex logout`이 성공한 뒤 진행합니다. Claude와 Antigravity의 로그인은 해당 CLI에서 관리합니다. 위젯에서 연결을 해제하면 앱의 계정 항목과 저장한 한도 읽기값을 제거합니다.
 - 위젯 프로세스에는 공급자 HTTP 클라이언트가 없습니다. 공급자 통신과 로그인은 사용자가 PATH에 둔 공식 CLI가 담당합니다. 공식 CLI의 자체 저장 및 네트워크 설정은 해당 공급자에서 관리합니다.
-- `%LOCALAPPDATA%\LlmUsageMinibar`에 계정 별칭과 공급자, 고정 설정, Claude·Grok 한도 스냅샷을 저장합니다. Claude의 상태줄 입력에서 사용률과 리셋 시각만 채택합니다. 전체 입력, 이메일, 경로, 토큰 응답, CLI 로그는 저장하지 않습니다.
+- `%LOCALAPPDATA%\LlmUsageMinibar`에 계정 별칭과 공급자, 고정 설정, 수동 크레딧 잔액, Claude·Grok 한도 스냅샷을 저장합니다. Claude의 상태줄 입력에서 사용률과 리셋 시각만 채택합니다. 전체 입력, 이메일, 경로, 토큰 응답, CLI 로그는 저장하지 않습니다.
 - 앱에 원격 텔레메트리나 자동 업데이트 기능을 두지 않았습니다. 권한이 있는 사용자가 로컬 소스를 빌드할 수 있습니다.
 
 ## 참고

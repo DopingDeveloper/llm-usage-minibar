@@ -4,6 +4,8 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Text.RegularExpressions;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace Minibar
@@ -27,6 +29,45 @@ namespace Minibar
             var command = CodexCommand(account, signOut ? "logout" : "login");
             string result = Run(command, signOut ? 15000 : 180000);
             if (result == null) throw new InvalidOperationException();
+        }
+
+        internal const string CodexDeviceUrl = "https://auth.openai.com/codex/device";
+
+        public static void CodexDeviceLogin(Account account, IProgress<string> code, CancellationToken cancellation)
+        {
+            using (var process = Start(CodexCommand(account, "app-server --listen stdio://")))
+            {
+                try
+                {
+                    InitializeCodex(process, cancellation);
+                    process.StandardInput.WriteLine("{\"id\":4,\"method\":\"account/login/start\",\"params\":{\"type\":\"chatgptDeviceCode\"}}");
+                    var challenge = Response(process, 4, cancellation);
+                    string loginId = Data.Get(challenge, "loginId") as string;
+                    code.Report(ValidateDeviceCode(challenge));
+                    ReadMessage(process, message =>
+                    {
+                        if (!Equals(Data.Get(message, "method"), "account/login/completed")) return null;
+                        object parameters = Data.Get(message, "params");
+                        if (!Equals(Data.Get(parameters, "loginId"), loginId)) return null;
+                        if (!Equals(Data.Get(parameters, "success"), true))
+                            throw new InvalidOperationException("Device sign-in failed. Check whether it is enabled for this account.");
+                        return parameters;
+                    }, 900000, cancellation);
+                }
+                finally { Stop(process); }
+            }
+        }
+
+        internal static string ValidateDeviceCode(object challenge)
+        {
+            Guid login;
+            string code = Data.Get(challenge, "userCode") as string;
+            if (!Equals(Data.Get(challenge, "type"), "chatgptDeviceCode") ||
+                !Equals(Data.Get(challenge, "verificationUrl"), CodexDeviceUrl) ||
+                !Guid.TryParse(Data.Get(challenge, "loginId") as string, out login) ||
+                code == null || !Regex.IsMatch(code, @"\A[A-Z0-9]{3,10}-[A-Z0-9]{3,10}\z"))
+                throw new InvalidOperationException("Codex returned an unrecognized device sign-in prompt.");
+            return code;
         }
 
         private static ProcessStartInfo CodexCommand(Account account, string args)
@@ -108,34 +149,54 @@ namespace Minibar
             {
                 try
                 {
-                    process.StandardInput.AutoFlush = true;
-                    process.StandardInput.WriteLine("{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"llm_usage_minibar\",\"version\":\"0.1.0\"}}}");
-                    Response(process, 1);
-                    process.StandardInput.WriteLine("{\"method\":\"initialized\"}");
+                    InitializeCodex(process, CancellationToken.None);
                     process.StandardInput.WriteLine("{\"id\":2,\"method\":\"account/rateLimits/read\"}");
-                    return ParseCodex(Response(process, 2));
+                    return ParseCodex(Response(process, 2, CancellationToken.None));
                 }
                 finally { Stop(process); }
             }
         }
 
-        private static object Response(Process process, int id)
+        private static void InitializeCodex(Process process, CancellationToken cancellation)
+        {
+            process.StandardInput.AutoFlush = true;
+            process.StandardInput.WriteLine("{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"llm_usage_minibar\",\"version\":\"0.2.0\"}}}");
+            Response(process, 1, cancellation);
+            process.StandardInput.WriteLine("{\"method\":\"initialized\"}");
+        }
+
+        private static object Response(Process process, int id, CancellationToken cancellation)
+        {
+            return ReadMessage(process, answer =>
+            {
+                if (Data.Number(Data.Get(answer, "id")) != id) return null;
+                object result = Data.Get(answer, "result");
+                if (result == null)
+                    throw new InvalidOperationException("Codex rejected the request. Check the CLI version and account settings.");
+                return result;
+            }, 15000, cancellation);
+        }
+
+        private static object ReadMessage(Process process, Func<object, object> select, int timeout, CancellationToken cancellation)
         {
             var read = Task.Run(() =>
             {
-                for (int count = 0; count < 128; count++)
+                try
                 {
-                    string line = process.StandardOutput.ReadLine();
-                    if (line == null || line.Length > 1048576) break;
-                    object answer = Data.Json().DeserializeObject(line);
-                    if (Data.Number(Data.Get(answer, "id")) != id) continue;
-                    var result = Data.Get(answer, "result");
-                    if (result != null) return result;
-                    break;
+                    for (int count = 0; count < 128; count++)
+                    {
+                        string line = process.StandardOutput.ReadLine();
+                        if (line == null || line.Length > 1048576) break;
+                        var result = select(Data.Json().DeserializeObject(line));
+                        if (result != null) return result;
+                    }
+                    return (object)new InvalidOperationException("The Codex connection closed before responding.");
                 }
-                throw new InvalidOperationException("Codex could not read the quota. Check the account sign-in and Codex version.");
+                catch (Exception error) { return error; }
             });
-            if (!read.Wait(10000)) throw new TimeoutException("Codex did not respond.");
+            if (!read.Wait(timeout, cancellation)) throw new TimeoutException("Codex did not respond in time.");
+            var failure = read.Result as Exception;
+            if (failure != null) throw failure;
             return read.Result;
         }
 
@@ -143,16 +204,34 @@ namespace Minibar
         {
             var quotas = new List<Quota>();
             object primary = Data.Get(result, "rateLimits");
+            string credits = CodexCredits(Data.Get(primary, "credits"));
             AddCodex(quotas, primary, "");
             var pools = Data.Get(result, "rateLimitsByLimitId") as IDictionary<string, object>;
             if (pools != null)
+            {
+                credits = credits ?? CodexCredits(Data.Get(Data.Get(pools, "codex"), "credits"));
                 foreach (var entry in pools.Take(20))
                 {
                     if (entry.Key == "codex" && quotas.Count > 0) continue;
                     string label = Data.Text(Data.Get(entry.Value, "limitName"), 45) ?? Data.Text(entry.Key, 45);
                     AddCodex(quotas, entry.Value, label + " ");
                 }
-            return RequireWindows(quotas);
+            }
+            if (credits == null) return RequireWindows(quotas);
+            var reading = Data.NewReading(quotas);
+            reading.Credits = credits;
+            return reading;
+        }
+
+        private static string CodexCredits(object credit)
+        {
+            if (Equals(Data.Get(credit, "unlimited"), true)) return "Unlimited";
+            decimal amount;
+            if (decimal.TryParse(Data.Get(credit, "balance") as string, NumberStyles.AllowDecimalPoint,
+                CultureInfo.InvariantCulture, out amount))
+                return amount.ToString("0.############################", CultureInfo.InvariantCulture) + " credits";
+            if (Equals(Data.Get(credit, "hasCredits"), false)) return "No credits";
+            return Equals(Data.Get(credit, "hasCredits"), true) ? "Available · balance not reported" : null;
         }
 
         private static void AddCodex(List<Quota> quotas, object source, string prefix)

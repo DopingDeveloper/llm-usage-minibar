@@ -278,8 +278,17 @@ namespace Minibar
             if (errors.TryGetValue(account.Id, out error) || reading == null)
                 card.Controls.Add(new Label { Text = error ?? "Waiting for usage data", ForeColor = Muted,
                     AutoSize = true, MaximumSize = new Size(385, 0), UseMnemonic = false });
-            var actions = new FlowLayoutPanel { AutoSize = true, Margin = new Padding(0, 3, 0, 0), WrapContents = false };
-            if (account.Provider == "OpenAI") actions.Controls.Add(Button("Sign in", async () => await Login(account)));
+            string credits = CreditText(account, reading);
+            card.Controls.Add(new Label { Text = "Extra credits  ·  " + credits, ForeColor = accent,
+                AutoSize = true, MaximumSize = new Size(385, 0), UseMnemonic = false });
+            var actions = new FlowLayoutPanel { AutoSize = true, Margin = new Padding(0, 3, 0, 0),
+                MaximumSize = new Size(390, 0), WrapContents = true };
+            if (account.Provider == "OpenAI")
+            {
+                actions.Controls.Add(Button("Sign in", async () => await Login(account)));
+                actions.Controls.Add(Button("Device code", async () => await LoginWithDevice(account)));
+            }
+            else actions.Controls.Add(Button("Credits", () => EditCredits(account)));
             if (account.Provider == "Claude") actions.Controls.Add(Button("Copy setup command", () => CopyClaude(account)));
             if (account.Provider == "Grok")
             {
@@ -299,6 +308,58 @@ namespace Minibar
         private static string Remaining(Quota quota)
         {
             return quota.Remaining.HasValue ? quota.Remaining.Value.ToString("0.#") + "%" : quota.Amount ?? "—";
+        }
+
+        private static string CreditText(Account account, Reading reading)
+        {
+            if (account.Provider == "OpenAI")
+                return reading == null || reading.Credits == null ? "Balance unavailable" : reading.Credits;
+            var credit = account.ExtraCredit;
+            if (credit == null) return "No manual balance";
+            DateTimeOffset? updated = Data.Reset(credit.RecordedAt);
+            return credit.Amount.ToString("0.##") + " " + credit.Unit + " · Manual" +
+                (updated.HasValue ? " " + updated.Value.ToLocalTime().ToString("MM/dd HH:mm") : "");
+        }
+
+        private void EditCredits(Account account)
+        {
+            if (busy) return;
+            using (var dialog = new Form { Text = account.Provider + " extra credit balance", Size = new Size(355, 208),
+                StartPosition = FormStartPosition.CenterParent, FormBorderStyle = FormBorderStyle.FixedDialog,
+                MaximizeBox = false, MinimizeBox = false })
+            {
+                var enabled = new CheckBox { Left = 14, Top = 12, Width = 310, Text = "Show a manually recorded balance",
+                    Checked = account.ExtraCredit != null };
+                var amount = new NumericUpDown { Left = 14, Top = 45, Width = 125, Maximum = 1000000000,
+                    DecimalPlaces = 2, ThousandsSeparator = true, Enabled = enabled.Checked, AccessibleName = "Remaining balance" };
+                var unit = new ComboBox { Left = 151, Top = 45, Width = 168, DropDownStyle = ComboBoxStyle.DropDownList,
+                    Enabled = enabled.Checked, AccessibleName = "Balance unit" };
+                unit.Items.AddRange(new object[] { "credits", "USD", "KRW", "EUR", "GBP", "JPY", "CAD", "AUD" });
+                unit.SelectedItem = account.ExtraCredit == null ? account.Provider == "Gemini" ? "credits" : "USD" : account.ExtraCredit.Unit;
+                if (unit.SelectedIndex < 0) unit.SelectedIndex = 0;
+                if (account.ExtraCredit != null)
+                    amount.Value = Math.Min(amount.Maximum, Math.Max(amount.Minimum, account.ExtraCredit.Amount));
+                enabled.CheckedChanged += (s, e) => { amount.Enabled = enabled.Checked; unit.Enabled = enabled.Checked; };
+                string source;
+                switch (account.Provider)
+                {
+                    case "Claude": source = "https://claude.ai/settings/usage"; break;
+                    case "Gemini": source = "https://antigravity.google/docs/cli/commands/credits/"; break;
+                    default: source = "https://grok.com/dashboard/usage"; break;
+                }
+                var link = new LinkLabel { Text = "Where to check the balance", Left = 14, Top = 81, AutoSize = true };
+                link.LinkClicked += (s, e) => Process.Start(source);
+                var ok = new Button { Text = "Save", Left = 244, Top = 107, DialogResult = DialogResult.OK };
+                dialog.Controls.AddRange(new Control[] { enabled, amount, unit, link, ok });
+                dialog.AcceptButton = ok;
+                if (dialog.ShowDialog(details) != DialogResult.OK) return;
+                var previous = account.ExtraCredit;
+                account.ExtraCredit = enabled.Checked ? new ManualCredit { Amount = amount.Value,
+                    Unit = (string)unit.SelectedItem, RecordedAt = DateTimeOffset.UtcNow.ToString("O") } : null;
+                try { Save(); }
+                catch (Exception) { account.ExtraCredit = previous; MessageBox.Show(details, "Could not save the credit balance."); return; }
+                Draw();
+            }
         }
 
         private void AddAccount()
@@ -338,6 +399,64 @@ namespace Minibar
             { MessageBox.Show(details, ex is InvalidOperationException ? ex.Message : "Codex sign-in failed."); }
             finally { busy = false; status.Text = ""; }
             if (success) await Refresh();
+        }
+
+        private async Task LoginWithDevice(Account account)
+        {
+            if (busy) return;
+            busy = true;
+            bool signedIn = false;
+            try
+            {
+                using (var cancellation = new CancellationTokenSource())
+                using (var dialog = new Form { Text = "OpenAI device sign-in", Size = new Size(414, 216),
+                    FormBorderStyle = FormBorderStyle.FixedDialog, StartPosition = FormStartPosition.CenterParent,
+                    MaximizeBox = false, MinimizeBox = false })
+                {
+                    var message = new Label { Text = "Requesting a one-time code from Codex…", Left = 14, Top = 13,
+                        Width = 365, Height = 40 };
+                    var codeBox = new TextBox { Left = 14, Top = 59, Width = 365, ReadOnly = true,
+                        AccessibleName = "One-time device code" };
+                    var open = new Button { Left = 14, Top = 91, Width = 174, Text = "Open ChatGPT device page", Enabled = false };
+                    open.Click += (s, e) => Process.Start(Sources.CodexDeviceUrl);
+                    var close = new Button { Left = 304, Top = 91, Width = 75, Text = "Cancel", DialogResult = DialogResult.Cancel };
+                    var hint = new Label { Left = 14, Top = 126, Width = 365, Height = 35,
+                        Text = "Your ChatGPT account or workspace must allow device code sign-in." };
+                    dialog.CancelButton = close;
+                    dialog.Controls.AddRange(new Control[] { message, codeBox, open, close, hint });
+                    var code = new Progress<string>(value =>
+                    {
+                        if (dialog.IsDisposed || !dialog.Visible) return;
+                        codeBox.Text = value;
+                        message.Text = "Enter this code on the official ChatGPT device page.";
+                        open.Enabled = true;
+                    });
+                    Task completion = null;
+                    dialog.Shown += (s, e) =>
+                    {
+                        completion = Task.Run(() => Sources.CodexDeviceLogin(account, code, cancellation.Token));
+                        completion.ContinueWith(task =>
+                        {
+                            if (dialog.Visible) dialog.Close();
+                        }, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.FromCurrentSynchronizationContext());
+                    };
+                    dialog.ShowDialog(details);
+                    if (completion != null)
+                    {
+                        if (!completion.IsCompleted) cancellation.Cancel();
+                        await completion;
+                        signedIn = true;
+                    }
+                }
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception error)
+            {
+                MessageBox.Show(details, error is InvalidOperationException || error is TimeoutException ?
+                    error.Message : "Device sign-in could not complete.");
+            }
+            finally { busy = false; }
+            if (signedIn) await Refresh();
         }
 
         private async Task Remove(Account account)

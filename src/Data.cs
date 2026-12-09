@@ -15,6 +15,14 @@ namespace Minibar
         public string Provider { get; set; }
         public string Label { get; set; }
         public bool Pinned { get; set; }
+        public ManualCredit ExtraCredit { get; set; }
+    }
+
+    public sealed class ManualCredit
+    {
+        public decimal Amount { get; set; }
+        public string Unit { get; set; }
+        public string RecordedAt { get; set; }
     }
 
     public sealed class Quota
@@ -34,6 +42,7 @@ namespace Minibar
     public sealed class Reading
     {
         public string ObservedTime { get; set; }
+        public string Credits { get; set; }
         [ScriptIgnore]
         public DateTimeOffset Observed
         {

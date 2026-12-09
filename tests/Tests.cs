@@ -26,6 +26,23 @@ namespace Minibar
                     ""limitName"":""Additional"",""secondary"":{""usedPercent"":0,""windowDurationMins"":10080}}}}"));
             Assert(codex.Windows.Count == 2 && codex.Windows[0].Remaining == 72 &&
                 codex.Windows[1].Window == "Additional Week", "Codex base and additional quota");
+            Assert(codex.Credits == null, "Absent Codex credits are not shown as zero");
+            var creditsOnly = Sources.ParseCodex(Parse(@"{""rateLimits"":{""credits"":{""hasCredits"":true,""balance"":""25.50"",""unlimited"":false}}}"));
+            Assert(creditsOnly.Windows.Count == 0 && creditsOnly.Credits == "25.5 credits", "Codex returns credits without quota windows");
+            var zeroCredits = Sources.ParseCodex(Parse(@"{""rateLimitsByLimitId"":{""codex"":{""credits"":{""hasCredits"":false,""balance"":""0""}}}}"));
+            Assert(zeroCredits.Credits == "0 credits", "Zero credit balance from Codex primary pool");
+            var unlimited = Sources.ParseCodex(Parse(@"{""rateLimits"":{""credits"":{""hasCredits"":true,""unlimited"":true}}}"));
+            Assert(unlimited.Credits == "Unlimited", "Unlimited credits are not a numeric allowance");
+
+            string challenge = @"{""type"":""chatgptDeviceCode"",""loginId"":""44d04a1b-8a2c-4f20-93c5-22aa611f8ded"",
+                ""verificationUrl"":""https://auth.openai.com/codex/device"",""userCode"":""ABCD-1234""}";
+            Assert(Sources.ValidateDeviceCode(Parse(challenge)) == "ABCD-1234", "Official device code");
+            try
+            {
+                Sources.ValidateDeviceCode(Parse(challenge.Replace("auth.openai.com", "auth.example")));
+                throw new Exception("Never show a code from a different verification host");
+            }
+            catch (InvalidOperationException) { }
 
             Reading claude = Sources.ParseClaude(Parse(@"{
                 ""rate_limits"":{""five_hour"":{""used_percentage"":42.25,""resets_at"":1800000000},
@@ -55,6 +72,12 @@ namespace Minibar
                 var again = Data.Read<Reading>(path);
                 Assert(again.Windows.Single().Resets == claude.Windows.Single().Resets && again.Observed == claude.Observed,
                     "Snapshot date round-trip");
+                var account = new Account { Provider = "Claude", Label = "Example" };
+                Data.Save(path, account);
+                Assert(Data.Read<Account>(path).ExtraCredit == null, "Existing account has no manual credit entry");
+                account.ExtraCredit = new ManualCredit { Amount = 0, Unit = "USD", RecordedAt = DateTimeOffset.UtcNow.ToString("O") };
+                Data.Save(path, account);
+                Assert(Data.Read<Account>(path).ExtraCredit.Amount == 0, "Manual zero credit amount survives serialization");
             }
             finally { File.Delete(path); }
             Assert(!Data.ValidId("../auth.json"), "Reject file traversal in status-line account ID");
