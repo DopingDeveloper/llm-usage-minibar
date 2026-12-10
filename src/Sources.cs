@@ -121,17 +121,18 @@ namespace Minibar
                 paths = paths.Concat(new[] { Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".local", "bin") });
             if (program == "agy")
                 paths = paths.Concat(new[] { Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Google", "antigravity-cli") });
-            return paths.Distinct(StringComparer.OrdinalIgnoreCase)
+            string executable = paths.Distinct(StringComparer.OrdinalIgnoreCase)
                 .Select(folder => Path.Combine(folder, program + ".exe")).FirstOrDefault(File.Exists);
+            return executable ?? (program == "claude" ? ClaudeDiscovery.FindDesktopCli() : null);
         }
 
-        public static bool OpenProviderLogin(string provider)
+        public static bool OpenProviderLogin(string provider, bool openClaudeSession = false)
         {
             bool claude = provider == "Claude";
             string program = claude ? "claude" : "agy";
             string executable = FindProviderCli(program, Environment.GetEnvironmentVariable("PATH"));
             if (executable == null) return false;
-            var command = CreateCommand(executable, claude ? "auth login" : "", null, true);
+            var command = CreateCommand(executable, claude && !openClaudeSession ? "auth login" : "", null, true);
             Directory.CreateDirectory(command.WorkingDirectory);
             using (var process = Process.Start(command))
                 return process != null;
@@ -193,7 +194,7 @@ namespace Minibar
         private static void InitializeCodex(Process process, CancellationToken cancellation)
         {
             process.StandardInput.AutoFlush = true;
-            process.StandardInput.WriteLine("{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"llm_usage_minibar\",\"version\":\"0.2.4\"}}}");
+            process.StandardInput.WriteLine("{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"llm_usage_minibar\",\"version\":\"0.2.5\"}}}");
             Response(process, 1, cancellation);
             process.StandardInput.WriteLine("{\"method\":\"initialized\"}");
         }

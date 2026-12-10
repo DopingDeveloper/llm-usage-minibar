@@ -318,7 +318,11 @@ namespace Minibar
             else actions.Controls.Add(Button("Credits", () => EditCredits(account)));
             if (account.Provider == "Claude" || account.Provider == "Gemini")
                 actions.Controls.Add(Button("Sign in", () => OpenProviderLogin(account.Provider)));
-            if (account.Provider == "Claude") actions.Controls.Add(Button("Copy setup command", () => CopyClaude(account)));
+            if (account.Provider == "Claude")
+            {
+                actions.Controls.Add(Button("Open Claude Code", () => OpenProviderLogin("Claude", true)));
+                actions.Controls.Add(Button("Copy setup command", () => CopyClaude(account)));
+            }
             if (account.Provider == "Grok")
             {
                 actions.Controls.Add(Button("Enter usage", () => ManualGrok(account)));
@@ -343,26 +347,26 @@ namespace Minibar
         {
             switch (provider)
             {
-                case "Claude": return "Sign in to Claude Code, then use Copy setup command to connect its status line.";
+                case "Claude": return "Sign in to Claude Code, then connect its status line. Claude Desktop's bundled executable can be used.";
                 case "Gemini": return "Sign in to Antigravity, then click Refresh.";
                 default: return "Waiting for usage data";
             }
         }
 
-        private void OpenProviderLogin(string provider)
+        private void OpenProviderLogin(string provider, bool openClaudeSession = false)
         {
             bool claude = provider == "Claude";
             string service = claude ? "Claude Code" : "Antigravity CLI";
             try
             {
-                if (Sources.OpenProviderLogin(provider)) return;
+                if (Sources.OpenProviderLogin(provider, openClaudeSession)) return;
                 if (MessageBox.Show(details, service + " was not found on this PC. Open its official setup guide?",
                     service, MessageBoxButtons.YesNo, MessageBoxIcon.Information) == DialogResult.Yes)
                     Process.Start(claude ? "https://code.claude.com/docs/en/setup" : "https://antigravity.google/docs/install/");
             }
             catch (Exception)
             {
-                MessageBox.Show(details, "Could not open " + service + " sign-in.", service);
+                MessageBox.Show(details, "Could not open " + service + ".", service);
             }
         }
 

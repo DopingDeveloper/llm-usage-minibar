@@ -20,9 +20,25 @@ namespace Minibar
             {
                 Check();
                 if (args.SequenceEqual(new[] { "--verify-installed-codex" })) VerifyInstalledCodex();
+                if (args.SequenceEqual(new[] { "--verify-desktop-claude" })) VerifyDesktopClaude();
                 return 0;
             }
             catch (Exception error) { Console.Error.WriteLine(error.GetType().Name + ": " + error.Message); return 1; }
+        }
+
+        private static void VerifyDesktopClaude()
+        {
+            string exe = ClaudeDiscovery.FindDesktopCli();
+            Assert(exe != null, "Claude Desktop's bundled executable must be discoverable");
+            using (var process = Process.Start(new ProcessStartInfo(exe, "--version") {
+                UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true
+            }))
+            {
+                if (!process.WaitForExit(10000)) { process.Kill(); throw new TimeoutException("Claude --version timed out"); }
+                string version = process.StandardOutput.ReadToEnd().Trim();
+                Assert(process.ExitCode == 0 && version.Contains("Claude Code"), "The bundled Claude Code executable must run");
+                Console.WriteLine("Detected and launched bundled Claude Code: " + version);
+            }
         }
 
         private static void VerifyInstalledCodex()
